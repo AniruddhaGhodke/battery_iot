@@ -164,6 +164,7 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `ALERT_MUTE_PACKS` | empty | `device_id`s that never alert |
 | `ALERT_OFFLINE_MIN` | 10 | No reading this long = pack offline |
 | `ALERT_SPREAD_MV` | 100 | Cell spread alert threshold |
+| `ALERT_SPREAD_CLEAR_MV` | 80 % of the above | Where an imbalance alert clears. Set it lower to hold the alert until the pack is properly balanced rather than merely back under the limit; it is clamped to the raise threshold |
 | `ALERT_DEBOUNCE_S` / `ALERT_CELL_DEBOUNCE_S` | 10 / 120 | How long a BMS flag / cell check must hold before it alerts |
 | `ALERT_CLEAR_S` | 60 | How long an alert must be gone before "cleared" |
 | `ALERT_SYSTEM_DOWN_MIN` | 3 | MQTT or database down this long = alert |
@@ -204,7 +205,7 @@ Ingest sends a WhatsApp message to everyone in `ALERT_RECIPIENTS` when:
 |---|---|---|
 | BMS alarm flag (over-current, over-discharge, over-charge, over-temperature, cell string error) | the flag is set for 10 s | it is off for 60 s |
 | Cell reading 0 V | a cell inside the string reads 0 V for 2 min (sense-lead fault) | gone for 2 min |
-| High cell imbalance | spread ≥ `ALERT_SPREAD_MV` (100 mV) for 2 min | below 80 % of that for 2 min |
+| High cell imbalance | spread ≥ `ALERT_SPREAD_MV` (100 mV) for 2 min | below `ALERT_SPREAD_CLEAR_MV`, default 80 % of that, for 2 min |
 | Pack offline | no reading for `ALERT_OFFLINE_MIN` (10 min) | the next reading ("back online") |
 | MQTT broker unreachable | ingest disconnected for 3 min | connected for 60 s |
 | Database unreachable | writes failing, readings piling up in memory, for 3 min | writes succeed for 60 s |

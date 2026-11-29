@@ -33,8 +33,16 @@ export type AlertOptions = {
   offlineMs: number;
   /** MQTT or database down this long = system alert. */
   systemDownMs: number;
-  /** Raise cell:spread at this many mV; clear below 80 % of it. */
+  /** Raise cell:spread at this many mV. */
   spreadMv: number;
+  /**
+   * Clear cell:spread below this many mV. 0 means 80 % of the raise
+   * threshold, which is the sensible default; set it lower to keep an
+   * imbalance alert standing until the pack is properly balanced rather
+   * than merely back under the limit. A value above the raise threshold
+   * would clear an alert that is still true, so it is clamped.
+   */
+  spreadClearMv: number;
   /**
    * After a raise was sent, the same condition raised again within this time
    * is not sent (and neither is its clear). Stops a flapping flag spamming.
@@ -186,7 +194,7 @@ export class AlertEngine {
     if (r.spreadMv !== null) {
       const spreadKey = keyOf(pack, "cell:spread");
       const raised = this.states.get(spreadKey)?.active ?? false;
-      const limit = raised ? this.opts.spreadMv * 0.8 : this.opts.spreadMv;
+      const limit = raised ? this.spreadClearAt() : this.opts.spreadMv;
       this.setTruth(pack, "cell:spread", r.spreadMv >= limit, `Spread ${r.spreadMv} mV (limit ${this.opts.spreadMv} mV). ${summary}`, now);
     }
     return this.step(now);
@@ -234,6 +242,15 @@ export class AlertEngine {
     if (condition.startsWith("cell:")) return this.opts.cellDebounceMs;
     if (condition.startsWith("system:")) return this.opts.systemDownMs;
     return 0; // offline: the threshold already is the delay
+  }
+
+  /** Where a raised imbalance alert stops being true. */
+  private spreadClearAt(): number {
+    const configured = this.opts.spreadClearMv;
+    if (configured <= 0) return this.opts.spreadMv * 0.8;
+    // Clearing above the raise point would drop an alert whose condition is
+    // still true, and it would immediately raise again.
+    return Math.min(configured, this.opts.spreadMv);
   }
 
   private clearFor(condition: string): number {

@@ -16,6 +16,7 @@ const OPTS: AlertOptions = {
   offlineMs: 10 * MIN,
   systemDownMs: 3 * MIN,
   spreadMv: 100,
+  spreadClearMv: 0,
   cooldownMs: 15 * MIN,
   mutedPacks: [],
 };
@@ -134,6 +135,28 @@ describe("AlertEngine", () => {
     const off = run(e, T0 + 10 * MIN, T0 + 15 * MIN, { cells: [3.3, 3.3, 3.32, 3.3] });
     assert.equal(off.length, 1);
     assert.equal(off[0].kind, "cleared");
+  });
+
+  it("clears at a separately configured spread when one is set", () => {
+    // Raise wide, clear narrow: the alert stands until the pack is properly
+    // balanced, not merely back under the raise threshold.
+    const e = new AlertEngine({ ...OPTS, spreadMv: 400, spreadClearMv: 100 }, T0);
+    const ev = run(e, T0, T0 + 3 * MIN, { cells: [3.3, 3.3, 3.75, 3.3] }); // 450 mV
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].condition, "cell:spread");
+    // 150 mV: under the 400 mV raise point, still over the 100 mV clear point.
+    assert.deepEqual(run(e, T0 + 3 * MIN, T0 + 10 * MIN, { cells: [3.3, 3.3, 3.45, 3.3] }), []);
+    const off = run(e, T0 + 10 * MIN, T0 + 15 * MIN, { cells: [3.3, 3.3, 3.38, 3.3] }); // 80 mV
+    assert.equal(off.length, 1);
+    assert.equal(off[0].kind, "cleared");
+  });
+
+  it("never clears above the raise threshold, however it is configured", () => {
+    // A clear point above the raise point would drop an alert whose
+    // condition is still true, and it would raise again on the next reading.
+    const e = new AlertEngine({ ...OPTS, spreadMv: 100, spreadClearMv: 900 }, T0);
+    assert.equal(run(e, T0, T0 + 3 * MIN, { cells: [3.3, 3.3, 3.45, 3.3] }).length, 1);
+    assert.deepEqual(run(e, T0 + 3 * MIN, T0 + 10 * MIN, { cells: [3.3, 3.3, 3.42, 3.3] }), []);
   });
 
   it("raises a silent cell with its position", () => {

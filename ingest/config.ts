@@ -102,6 +102,8 @@ export const config = {
     offlineMs: int(process.env.ALERT_OFFLINE_MIN, 10) * 60_000,
     systemDownMs: int(process.env.ALERT_SYSTEM_DOWN_MIN, 3) * 60_000,
     spreadMv: int(process.env.ALERT_SPREAD_MV, 100),
+    // 0 keeps the default of 80 % of the raise threshold.
+    spreadClearMv: int(process.env.ALERT_SPREAD_CLEAR_MV, 0),
     cooldownMs: int(process.env.ALERT_COOLDOWN_MIN, 15) * 60_000,
     // Safety net against a runaway loop: messages per rolling hour, all recipients.
     maxPerHour: int(process.env.ALERT_MAX_PER_HOUR, 60),
