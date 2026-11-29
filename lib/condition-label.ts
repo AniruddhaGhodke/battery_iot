@@ -20,6 +20,8 @@ export function conditionLabel(condition: string): string {
       return "Cell reading 0 V";
     case "cell:spread":
       return "High cell imbalance";
+    case "channel:open":
+      return "Channel open (relays off)";
     case "offline":
       return "Pack offline";
     case "system:mqtt":

@@ -12,6 +12,7 @@ const MIN = 60 * S;
 const OPTS: AlertOptions = {
   alarmDebounceMs: 10 * S,
   cellDebounceMs: 120 * S,
+  channelDebounceMs: 120 * S,
   clearMs: 60 * S,
   offlineMs: 10 * MIN,
   systemDownMs: 3 * MIN,
@@ -22,16 +23,24 @@ const OPTS: AlertOptions = {
 };
 const OK: SystemHealth = { mqttConnected: true, mqttError: null, dbError: null, buffered: 0 };
 
-type Opts = { alarms?: Record<string, boolean>; cells?: number[]; replay?: boolean; pack?: string };
+type Opts = {
+  alarms?: Record<string, boolean>;
+  cells?: number[];
+  replay?: boolean;
+  pack?: string;
+  channelClosed?: boolean;
+  current?: number;
+};
 function reading(at: number, o: Opts = {}) {
   return parseReading(
     {
       device_id: o.pack ?? "P1",
       schema: 2,
       replay: o.replay,
+      bms_status: o.channelClosed === undefined ? undefined : { channel_closed: o.channelClosed },
       telemetry: {
         total_voltage_v: 13.2,
-        total_current_a: -2.5,
+        total_current_a: o.current ?? -2.5,
         soc_percent: 80,
         cell_voltages_v: o.cells ?? [3.3, 3.3, 3.3, 3.3],
         module_temps_c: [30],
@@ -157,6 +166,33 @@ describe("AlertEngine", () => {
     const e = new AlertEngine({ ...OPTS, spreadMv: 100, spreadClearMv: 900 }, T0);
     assert.equal(run(e, T0, T0 + 3 * MIN, { cells: [3.3, 3.3, 3.45, 3.3] }).length, 1);
     assert.deepEqual(run(e, T0 + 3 * MIN, T0 + 10 * MIN, { cells: [3.3, 3.3, 3.42, 3.3] }), []);
+  });
+
+  it("raises the channel being open, and clears it when it closes", () => {
+    const e = new AlertEngine(OPTS, T0);
+    // Idle: nothing is flowing, so an open channel is believable.
+    const ev = run(e, T0, T0 + 3 * MIN, { channelClosed: false, current: 0 });
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].condition, "channel:open");
+    assert.match(ev[0].detail, /no current can flow/);
+
+    const off = run(e, T0 + 3 * MIN, T0 + 8 * MIN, { channelClosed: true, current: -2.5 });
+    assert.equal(off.length, 1);
+    assert.equal(off[0].kind, "cleared");
+  });
+
+  it("says nothing about the channel on firmware that does not report it", () => {
+    const e = new AlertEngine(OPTS, T0);
+    const ev = run(e, T0, T0 + 10 * MIN);
+    assert.equal(ev.length, 0, "an absent bit must not read as an open channel");
+  });
+
+  it("will not alert on a channel bit the pack contradicts", () => {
+    // Current is flowing, so the channel cannot really be open: the bit means
+    // the opposite of what we think, and alerting would fire on every healthy
+    // pack. The polarity is unverified until a pack confirms it.
+    const e = new AlertEngine(OPTS, T0);
+    assert.deepEqual(run(e, T0, T0 + 10 * MIN, { channelClosed: false, current: -12 }), []);
   });
 
   it("raises a silent cell with its position", () => {

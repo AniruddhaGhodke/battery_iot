@@ -98,6 +98,7 @@ export const config = {
     mutedPacks: list(process.env.ALERT_MUTE_PACKS),
     alarmDebounceMs: int(process.env.ALERT_DEBOUNCE_S, 10) * 1000,
     cellDebounceMs: int(process.env.ALERT_CELL_DEBOUNCE_S, 120) * 1000,
+    channelDebounceMs: int(process.env.ALERT_CHANNEL_DEBOUNCE_S, 120) * 1000,
     clearMs: int(process.env.ALERT_CLEAR_S, 60) * 1000,
     offlineMs: int(process.env.ALERT_OFFLINE_MIN, 10) * 60_000,
     systemDownMs: int(process.env.ALERT_SYSTEM_DOWN_MIN, 3) * 60_000,

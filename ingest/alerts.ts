@@ -13,6 +13,7 @@
  *   alarm:<flag>   a BMS alarm flag from the payload (ALARM_KEYS)
  *   cell:silent    a cell inside the string reads 0 V (sense-lead fault)
  *   cell:spread    max - min cell voltage above the threshold
+ *   channel:open   the BMS says its charge/discharge channel is open
  *   offline        no reading from a pack for offlineMs
  *   system:mqtt    ingest has lost the MQTT broker
  *   system:db      the database refuses writes; readings pile up in memory
@@ -27,6 +28,13 @@ export type AlertOptions = {
   alarmDebounceMs: number;
   /** Cell checks must fail this long (spread jumps under load, at top of charge). */
   cellDebounceMs: number;
+  /**
+   * The channel must read open this long before it is raised. A pack that is
+   * switched deliberately, from the control page or at the BMS, still
+   * alerts — an open channel is worth knowing about however it got there —
+   * but a momentary flicker during switching is not.
+   */
+  channelDebounceMs: number;
   /** A raised condition must be false this long before it is cleared. */
   clearMs: number;
   /** No reading for this long = offline. */
@@ -127,6 +135,8 @@ export class AlertEngine {
    * configuration change must not raise an offline alert.
    */
   private expectedSilence = new Map<string, number>();
+  /** Packs whose channel bit contradicts their current; warned once each. */
+  private warnedChannelPolarity = new Set<string>();
   private startedAt: number;
 
   constructor(opts: AlertOptions, now: number, restored: ActiveRecord[] = []) {
@@ -191,6 +201,26 @@ export class AlertEngine {
       r.silentCells.length ? `Cell ${r.silentCells.join(", ")} of ${r.seriesCount} read 0 V (sense lead?). ${summary}` : summary,
       now,
     );
+    // The channel: closed means current can flow. Only alert when the pack
+    // agrees with itself — if it reports the channel open while current is
+    // flowing, the bit means the opposite of what we think, and a wrong-way
+    // alert firing on every healthy pack is worse than no alert at all.
+    if (r.channelClosed !== null) {
+      const contradicted = !r.channelClosed && r.current !== null && Math.abs(r.current) > 1;
+      if (contradicted && !this.warnedChannelPolarity.has(pack)) {
+        this.warnedChannelPolarity.add(pack);
+        console.warn(
+          `[alerts] ${pack} reports its channel open while carrying ${r.current?.toFixed(1)} A — the channel bit looks inverted, so channel alerts are suppressed for it`,
+        );
+      }
+      this.setTruth(
+        pack,
+        "channel:open",
+        !r.channelClosed && !contradicted,
+        `The pack's charge/discharge channel is open, so no current can flow. ${summary}`,
+        now,
+      );
+    }
     if (r.spreadMv !== null) {
       const spreadKey = keyOf(pack, "cell:spread");
       const raised = this.states.get(spreadKey)?.active ?? false;
@@ -240,6 +270,7 @@ export class AlertEngine {
   private debounceFor(condition: string): number {
     if (condition.startsWith("alarm:")) return this.opts.alarmDebounceMs;
     if (condition.startsWith("cell:")) return this.opts.cellDebounceMs;
+    if (condition === "channel:open") return this.opts.channelDebounceMs;
     if (condition.startsWith("system:")) return this.opts.systemDownMs;
     return 0; // offline: the threshold already is the delay
   }

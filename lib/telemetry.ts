@@ -30,6 +30,12 @@ export type Reading = {
   timeSynced: boolean;
   /** The limits the BMS reports for itself, as raw counts. Null if unsent. */
   bmsSetpoints: ReportedSetpoints | null;
+  /**
+   * Whether the BMS says its charge/discharge channel is closed — the path
+   * the current flows through. Null when the pack does not report it, which
+   * is every build before the status word was decoded.
+   */
+  channelClosed: boolean | null;
   topic: string;
   /**
    * Ordering time, epoch ms: deviceTime when the device says its clock is
@@ -149,6 +155,17 @@ export function orderingTime(
   return deviceTime;
 }
 
+/**
+ * The channel bit out of the group 6 status word. Absent, or anything that
+ * is not a boolean, reads as "not reported" rather than "open": a pack that
+ * says nothing must not look like a pack with its contactor off.
+ */
+function parseChannelClosed(v: unknown): boolean | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const c = (v as Record<string, unknown>).channel_closed;
+  return typeof c === "boolean" ? c : null;
+}
+
 export function parseReading(
   doc: unknown,
   packId: string,
@@ -232,6 +249,7 @@ export function parseReading(
     // The firmware sets this explicitly; older builds omit it and fake a clock.
     timeSynced: d.time_synced === true,
     bmsSetpoints: parseReportedSetpoints(d.bms_setpoints_raw),
+    channelClosed: parseChannelClosed(d.bms_status),
     topic,
     ts: orderingTime(receivedAt, deviceTime, timeOk, replay, clockToleranceS),
     receivedAt,
