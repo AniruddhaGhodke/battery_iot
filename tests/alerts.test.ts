@@ -200,7 +200,18 @@ describe("AlertEngine", () => {
     const ev = run(e, T0, T0 + 3 * MIN, { cells: [3.3, 0, 3.3, 3.3] });
     assert.equal(ev.length, 1);
     assert.equal(ev[0].condition, "cell:silent");
-    assert.match(ev[0].detail, /Cell 2 of 4 read 0 V/);
+    assert.match(ev[0].detail, /Cell 2 \(0\.000 V\) of 4 not reporting/);
+  });
+
+  it("raises a cell that has collapsed, not only one reading zero", () => {
+    const e = new AlertEngine(OPTS, T0);
+    const ev = run(e, T0, T0 + 3 * MIN, { cells: [3.3, 1.85, 3.3, 3.3] });
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].condition, "cell:silent");
+    assert.match(ev[0].detail, /Cell 2 \(1\.850 V\)/);
+    // And it is kept out of the spread, which would otherwise read 1,450 mV
+    // and hide whatever the reporting cells are doing.
+    assert.match(ev[0].detail, /0 mV spread/);
   });
 
   it("raises MQTT down after systemDownMs", () => {

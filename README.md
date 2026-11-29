@@ -164,6 +164,7 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `ALERT_MUTE_PACKS` | empty | `device_id`s that never alert |
 | `ALERT_OFFLINE_MIN` | 10 | No reading this long = pack offline |
 | `ALERT_CHANNEL_DEBOUNCE_S` | 120 | How long the channel must read open before alerting |
+| `CELL_SILENT_MV` | 2000 | At or below this, a cell counts as not reporting: left out of the spread, the minimum and the average, and raised as `cell:silent` |
 | `ALERT_SPREAD_MV` | 100 | Cell spread alert threshold |
 | `ALERT_SPREAD_CLEAR_MV` | 80 % of the above | Where an imbalance alert clears. Set it lower to hold the alert until the pack is properly balanced rather than merely back under the limit; it is clamped to the raise threshold |
 | `ALERT_DEBOUNCE_S` / `ALERT_CELL_DEBOUNCE_S` | 10 / 120 | How long a BMS flag / cell check must hold before it alerts |
@@ -205,7 +206,7 @@ Ingest sends a WhatsApp message to everyone in `ALERT_RECIPIENTS` when:
 | Alert | Raised when | Cleared when |
 |---|---|---|
 | BMS alarm flag (over-current, over-discharge, over-charge, over-temperature, cell string error) | the flag is set for 10 s | it is off for 60 s |
-| Cell reading 0 V | a cell inside the string reads 0 V for 2 min (sense-lead fault) | gone for 2 min |
+| Cell not reporting | a cell reads at or below `CELL_SILENT_MV` (2.00 V) for 2 min — a sense lead off, or a dead cell | gone for 2 min |
 | High cell imbalance | spread ≥ `ALERT_SPREAD_MV` (100 mV) for 2 min | below `ALERT_SPREAD_CLEAR_MV`, default 80 % of that, for 2 min |
 | Channel open (relays off) | the BMS reports its channel open for `ALERT_CHANNEL_DEBOUNCE_S` (2 min) | it reports the channel closed again |
 | Pack offline | no reading for `ALERT_OFFLINE_MIN` (10 min) | the next reading ("back online") |

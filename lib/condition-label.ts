@@ -17,7 +17,7 @@ export function conditionLabel(condition: string): string {
   }
   switch (condition) {
     case "cell:silent":
-      return "Cell reading 0 V";
+      return "Cell not reporting";
     case "cell:spread":
       return "High cell imbalance";
     case "channel:open":

@@ -260,3 +260,44 @@ describe("BMS setpoints the pack reports", () => {
     assert.deepEqual(r.bmsSetpoints, { over_discharge: 2500 });
   });
 });
+
+describe("the floor below which a cell is not a reading", () => {
+  it("treats a collapsed cell as silent, not as a very low reading", () => {
+    // 1.8 V is far below the LFP knee: disconnected or finished, either way
+    // not a measurement to average in.
+    const r = parseReading(payload({}, { cell_voltages_v: [3.3, 1.8, 3.3, 3.31] }), "P", "t", NOW);
+    assert.deepEqual(r.silentCells, [2]);
+    assert.equal(r.cellMin, 3.3);
+    assert.equal(r.cellMax, 3.31);
+    // Without the floor this would read as a 1,510 mV spread and drown out
+    // any real imbalance between the cells that are still reporting.
+    assert.equal(r.spreadMv, 10);
+  });
+
+  it("still counts a cell just above the floor", () => {
+    const r = parseReading(payload({}, { cell_voltages_v: [3.3, 2.01, 3.3, 3.3] }), "P", "t", NOW);
+    assert.deepEqual(r.silentCells, []);
+    assert.equal(r.cellMin, 2.01);
+    assert.equal(r.spreadMv, 1290);
+  });
+
+  it("takes the floor from the caller", () => {
+    const cells = { cell_voltages_v: [3.3, 2.5, 3.3, 3.3] };
+    assert.deepEqual(parseReading(payload({}, cells), "P", "t", NOW).silentCells, []);
+    assert.deepEqual(parseReading(payload({}, cells), "P", "t", NOW, 300, 2.8).silentCells, [2]);
+  });
+
+  it("falls back rather than going blank when every cell is under the floor", () => {
+    const r = parseReading(payload({}, { cell_voltages_v: [1.2, 1.4, 1.3, 1.1] }), "P", "t", NOW);
+    assert.deepEqual(r.silentCells, [1, 2, 3, 4]);
+    assert.equal(r.cellMin, 1.1);
+    assert.equal(r.cellMax, 1.4);
+    assert.equal(r.spreadMv, 300);
+  });
+
+  it("still trims trailing zeros as unused slots, not as cells", () => {
+    const r = parseReading(payload({}, { cell_voltages_v: [3.3, 3.3, 0, 0] }), "P", "t", NOW);
+    assert.equal(r.seriesCount, 2);
+    assert.deepEqual(r.silentCells, []);
+  });
+});

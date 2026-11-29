@@ -11,7 +11,7 @@
  * never one per reading.
  *
  *   alarm:<flag>   a BMS alarm flag from the payload (ALARM_KEYS)
- *   cell:silent    a cell inside the string reads 0 V (sense-lead fault)
+ *   cell:silent    a cell reads at or below the floor (sense lead, or dead)
  *   cell:spread    max - min cell voltage above the threshold
  *   channel:open   the BMS says its charge/discharge channel is open
  *   offline        no reading from a pack for offlineMs
@@ -198,7 +198,11 @@ export class AlertEngine {
       pack,
       "cell:silent",
       r.silentCells.length > 0,
-      r.silentCells.length ? `Cell ${r.silentCells.join(", ")} of ${r.seriesCount} read 0 V (sense lead?). ${summary}` : summary,
+      r.silentCells.length
+        ? `${r.silentCells.length === 1 ? "Cell" : "Cells"} ${r.silentCells
+            .map((n) => `${n} (${(r.cells[n - 1] ?? 0).toFixed(3)} V)`)
+            .join(", ")} of ${r.seriesCount} not reporting — a sense lead off, or a dead cell. ${summary}`
+        : summary,
       now,
     );
     // The channel: closed means current can flow. Only alert when the pack

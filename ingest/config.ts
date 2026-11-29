@@ -37,6 +37,8 @@ export const config = {
   // Device clock is trusted for ordering only when it says it is synced and
   // is within this many seconds of arrival (see PLAN.md, "Time").
   clockToleranceS: int(process.env.CLOCK_TOLERANCE_S, 300),
+  // At or below this a cell counts as not reporting (lib/telemetry.ts).
+  cellSilentMv: int(process.env.CELL_SILENT_MV, 2000),
 
   flushIntervalMs: int(process.env.FLUSH_INTERVAL_MS, 1000),
   flushMaxRows: int(process.env.FLUSH_MAX_ROWS, 1000),

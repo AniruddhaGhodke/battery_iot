@@ -166,12 +166,23 @@ function parseChannelClosed(v: unknown): boolean | null {
   return typeof c === "boolean" ? c : null;
 }
 
+/**
+ * At or below this, a cell is treated as not reporting rather than as a
+ * reading: excluded from the spread, the minimum and the average, and listed
+ * as silent. Zero is a sense lead that has come off; anything up to 2 V is a
+ * cell so far below the LFP knee that it is either disconnected or finished,
+ * and either way including it would swamp the spread figure with one number.
+ * Overridable with CELL_SILENT_MV.
+ */
+export const DEFAULT_SILENT_FLOOR_V = 2;
+
 export function parseReading(
   doc: unknown,
   packId: string,
   topic: string,
   receivedAt: number,
   clockToleranceS = 300,
+  silentFloorV = DEFAULT_SILENT_FLOOR_V,
 ): Reading {
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
     throw new PayloadError("payload is not a JSON object");
@@ -195,13 +206,20 @@ export function parseReading(
   if (rawCells.some((v) => v < 0 || v > MAX_CELL_V)) {
     throw new PayloadError(`cell voltage outside 0–${MAX_CELL_V} V`);
   }
+  // Trailing zeros are unused slots in a fixed-size array, not cells. This
+  // trim stays at zero whatever the floor is: a last cell sitting at 1.9 V is
+  // a real cell in trouble, not padding.
   let last = rawCells.length - 1;
   while (last >= 0 && rawCells[last] <= 0) last--;
   const cells = rawCells.slice(0, last + 1);
   const silentCells = cells
-    .map((v, i) => (v <= 0 ? i + 1 : 0))
+    .map((v, i) => (v <= silentFloorV ? i + 1 : 0))
     .filter(Boolean);
-  const live = cells.filter((v) => v > 0);
+  let live = cells.filter((v) => v > silentFloorV);
+  // A pack where every cell is under the floor is either in very deep
+  // trouble or not really reporting. Either way, fall back to whatever is
+  // non-zero so the figures are not simply blank.
+  if (!live.length) live = cells.filter((v) => v > 0);
 
   const voltage = measure(t.total_voltage_v);
   const current = measure(t.total_current_a);
