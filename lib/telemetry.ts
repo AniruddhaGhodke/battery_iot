@@ -176,6 +176,17 @@ function parseChannelClosed(v: unknown): boolean | null {
  */
 export const DEFAULT_SILENT_FLOOR_V = 2;
 
+/**
+ * And at or above this. No LFP cell reaches 4 V — 3.65 V is the charging
+ * ceiling — so a channel reading above it is not measuring a cell. The
+ * common cause is an open or high-resistance sense tap: the pair either side
+ * of it splits its voltage arbitrarily, one channel reading near zero and
+ * its neighbour reading impossibly high. Both ends have to be excluded, or
+ * the one that is left swamps the spread on its own.
+ * Overridable with CELL_IMPLAUSIBLE_MV.
+ */
+export const DEFAULT_IMPLAUSIBLE_V = 4;
+
 export function parseReading(
   doc: unknown,
   packId: string,
@@ -183,6 +194,7 @@ export function parseReading(
   receivedAt: number,
   clockToleranceS = 300,
   silentFloorV = DEFAULT_SILENT_FLOOR_V,
+  implausibleV = DEFAULT_IMPLAUSIBLE_V,
 ): Reading {
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
     throw new PayloadError("payload is not a JSON object");
@@ -212,13 +224,12 @@ export function parseReading(
   let last = rawCells.length - 1;
   while (last >= 0 && rawCells[last] <= 0) last--;
   const cells = rawCells.slice(0, last + 1);
-  const silentCells = cells
-    .map((v, i) => (v <= silentFloorV ? i + 1 : 0))
-    .filter(Boolean);
-  let live = cells.filter((v) => v > silentFloorV);
-  // A pack where every cell is under the floor is either in very deep
-  // trouble or not really reporting. Either way, fall back to whatever is
-  // non-zero so the figures are not simply blank.
+  const reporting = (v: number) => v > silentFloorV && v < implausibleV;
+  const silentCells = cells.map((v, i) => (reporting(v) ? 0 : i + 1)).filter(Boolean);
+  let live = cells.filter(reporting);
+  // A pack where no channel is plausible is either in very deep trouble or
+  // not really reporting. Either way, fall back to whatever is non-zero so
+  // the figures are not simply blank on the reading that matters most.
   if (!live.length) live = cells.filter((v) => v > 0);
 
   const voltage = measure(t.total_voltage_v);

@@ -301,3 +301,33 @@ describe("the floor below which a cell is not a reading", () => {
     assert.deepEqual(r.silentCells, []);
   });
 });
+
+describe("the ceiling above which a cell is not a reading", () => {
+  it("excludes an impossible reading at both ends of a broken tap", () => {
+    // Exactly what pack BMS_CC67AAD5D8C4 showed: the tap between 30 and 31
+    // open, so the pair's voltage splits arbitrarily across the two
+    // channels. Neither number is a cell voltage.
+    const cells = [3.201, 3.203, 5.496, 0.123, 3.201, 3.207];
+    const r = parseReading(payload({}, { cell_voltages_v: cells }), "P", "t", NOW);
+    assert.deepEqual(r.silentCells, [3, 4]);
+    assert.equal(r.cellMin, 3.201);
+    assert.equal(r.cellMax, 3.207);
+    // 6 mV between the cells that are reporting, not the 5,373 mV that the
+    // two faulty channels produce between them.
+    assert.equal(r.spreadMv, 6);
+  });
+
+  it("still counts a cell just below the ceiling", () => {
+    // 3.9 V is over-charged and wants an alarm, not to be filtered away.
+    const r = parseReading(payload({}, { cell_voltages_v: [3.3, 3.9, 3.3, 3.3] }), "P", "t", NOW);
+    assert.deepEqual(r.silentCells, []);
+    assert.equal(r.cellMax, 3.9);
+    assert.equal(r.spreadMv, 600);
+  });
+
+  it("takes the ceiling from the caller", () => {
+    const cells = { cell_voltages_v: [3.3, 4.2, 3.3, 3.3] };
+    assert.deepEqual(parseReading(payload({}, cells), "P", "t", NOW).silentCells, [2]);
+    assert.deepEqual(parseReading(payload({}, cells), "P", "t", NOW, 300, 2, 4.5).silentCells, []);
+  });
+});

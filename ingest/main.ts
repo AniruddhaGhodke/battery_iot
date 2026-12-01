@@ -158,7 +158,7 @@ const lastArrivalTs = new Map<number, number>();
 
 function parse(doc: unknown, deviceId: string, topic: string, receivedAt: number): Reading | null {
   try {
-    return parseReading(doc, deviceId, topic, receivedAt, config.clockToleranceS, config.cellSilentMv / 1000);
+    return parseReading(doc, deviceId, topic, receivedAt, config.clockToleranceS, config.cellSilentMv / 1000, config.cellImplausibleMv / 1000);
   } catch (e) {
     msgStats.rejected.badPayload++;
     msgStats.lastRejection = `${deviceId}: ${e instanceof PayloadError ? e.message : (e as Error).message}`;

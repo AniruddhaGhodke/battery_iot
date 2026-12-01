@@ -11,7 +11,7 @@
  * never one per reading.
  *
  *   alarm:<flag>   a BMS alarm flag from the payload (ALARM_KEYS)
- *   cell:silent    a cell reads at or below the floor (sense lead, or dead)
+ *   cell:silent    a channel reads outside the plausible band (bad tap, dead)
  *   cell:spread    max - min cell voltage above the threshold
  *   channel:open   the BMS says its charge/discharge channel is open
  *   offline        no reading from a pack for offlineMs
