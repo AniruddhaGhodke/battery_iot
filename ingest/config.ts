@@ -111,6 +111,7 @@ export const config = {
     bmsTempScale: int(process.env.BMS_TEMP_SCALE, 10),
     tempRiseC: int(process.env.ALERT_TEMP_RISE_C, 5),
     tempRiseWindowMs: int(process.env.ALERT_TEMP_RISE_WINDOW_S, 60) * 1000,
+    tempRiseDebounceMs: int(process.env.ALERT_TEMP_RISE_DEBOUNCE_S, 0) * 1000,
     clearMs: int(process.env.ALERT_CLEAR_S, 60) * 1000,
     offlineMs: int(process.env.ALERT_OFFLINE_MIN, 10) * 60_000,
     systemDownMs: int(process.env.ALERT_SYSTEM_DOWN_MIN, 3) * 60_000,

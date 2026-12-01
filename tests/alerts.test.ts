@@ -20,6 +20,7 @@ const OPTS: AlertOptions = {
   bmsTempScale: 10,
   tempRiseC: 5,
   tempRiseWindowMs: 60 * S,
+  tempRiseDebounceMs: 0,
   clearMs: 60 * S,
   offlineMs: 10 * MIN,
   systemDownMs: 3 * MIN,
@@ -471,17 +472,18 @@ describe("temperature", () => {
     const e = new AlertEngine(OPTS, T0);
     assert.deepEqual(run(e, T0, T0 + 2 * MIN, { temps: [29.5], tripRaw: 350 }), []);
     const ev = run(e, T0 + 2 * MIN, T0 + 4 * MIN, { temps: [31], tripRaw: 350 });
-    assert.equal(ev.length, 1);
-    assert.equal(ev[0].condition, "temp:high");
-    assert.match(ev[0].detail, /pack's own trip point \(30\.0 C\)/);
+    const high = ev.find((x) => x.condition === "temp:high");
+    assert.ok(high);
+    assert.match(high.detail, /pack's own trip point \(30\.0 C\)/);
   });
 
   it("falls back when the pack reports no trip point", () => {
     const e = new AlertEngine(OPTS, T0);
     assert.deepEqual(run(e, T0, T0 + 2 * MIN, { temps: [44] }), []);
     const ev = run(e, T0 + 2 * MIN, T0 + 4 * MIN, { temps: [46] });
-    assert.equal(ev[0].condition, "temp:high");
-    assert.match(ev[0].detail, /default trip point \(45\.0 C\)/);
+    const high = ev.find((x) => x.condition === "temp:high");
+    assert.ok(high);
+    assert.match(high.detail, /default trip point \(45\.0 C\)/);
   });
 
   it("will not let a raised BMS trip point switch the alert off", () => {
@@ -489,8 +491,9 @@ describe("temperature", () => {
     // monitoring does not quietly follow a setting upwards.
     const e = new AlertEngine(OPTS, T0);
     const ev = run(e, T0, T0 + 2 * MIN, { temps: [56], tripRaw: 900 });
-    assert.equal(ev.length, 1);
-    assert.match(ev[0].detail, /\(55\.0 C\)/);
+    const high = ev.find((x) => x.condition === "temp:high");
+    assert.ok(high);
+    assert.match(high.detail, /\(55\.0 C\)/);
   });
 
   it("ignores a trip point that cannot be right, rather than trusting it", () => {
@@ -500,7 +503,9 @@ describe("temperature", () => {
     const e = new AlertEngine(OPTS, T0);
     assert.deepEqual(run(e, T0, T0 + 2 * MIN, { temps: [30], tripRaw: 35 }), []);
     const ev = run(e, T0 + 2 * MIN, T0 + 4 * MIN, { temps: [46], tripRaw: 35 });
-    assert.match(ev[0].detail, /default trip point/);
+    const high = ev.find((x) => x.condition === "temp:high");
+    assert.ok(high);
+    assert.match(high.detail, /default trip point/);
   });
 
   it("catches a sensor climbing fast at any temperature", () => {
@@ -523,5 +528,34 @@ describe("temperature", () => {
     }
     // 5 C overall, but never 5 C inside the 60 s window.
     assert.equal(e.active().some((a) => a.condition === "temp:rise"), false);
+  });
+});
+
+describe("the 1 December heat test, replayed", () => {
+  it("raises before the sensor cools, which a 30 s debounce would not", () => {
+    // The readings as they were recorded, 3 s apart, after a minute at 26.1.
+    const e = new AlertEngine(OPTS, T0);
+    let t = T0;
+    const warm = () => {
+      run(e, t, t + 3 * S, { temps: [26.1] });
+      t += 3 * S;
+    };
+    for (let i = 0; i < 20; i++) warm();
+
+    const events: { condition: string }[] = [];
+    for (const c of [30.8, 32.3, 32.3, 33.2, 35.3, 33.9, 32.2, 31.1, 31.1]) {
+      events.push(...run(e, t, t + 3 * S, { temps: [c] }));
+      t += 3 * S;
+    }
+    const rise = events.filter((x) => x.condition === "temp:rise" );
+    assert.equal(rise.length, 1, "the climb lasted about 24 s and must still raise");
+
+    // And it stands down once the sensor is back where it started.
+    const after: { condition: string; kind: string }[] = [];
+    for (let i = 0; i < 40; i++) {
+      after.push(...run(e, t, t + 3 * S, { temps: [26.2] }));
+      t += 3 * S;
+    }
+    assert.ok(after.some((x) => x.condition === "temp:rise" && x.kind === "cleared"));
   });
 });

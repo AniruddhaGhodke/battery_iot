@@ -57,6 +57,16 @@ export type AlertOptions = {
   /** Raise temp:rise when a sensor climbs this much within the window. */
   tempRiseC: number;
   tempRiseWindowMs: number;
+  /**
+   * temp:rise has its own, shorter debounce. The condition already carries
+   * a window of evidence — it is a climb measured over a minute, not an
+   * instantaneous reading — so making it hold for another half minute is
+   * the same filter applied twice. Worse, it does not survive it: on the
+   * real event of 1 Dec the climb was above the threshold for about 24
+   * seconds before the sensor cooled, so a 30 s debounce would have
+   * swallowed exactly the event the rule exists to catch.
+   */
+  tempRiseDebounceMs: number;
   /** A raised condition must be false this long before it is cleared. */
   clearMs: number;
   /** No reading for this long = offline. */
@@ -365,6 +375,7 @@ export class AlertEngine {
     if (condition === "channel:open") return this.opts.channelDebounceMs;
     // A thermal event is not something to sit on, and unlike cell spread it
     // does not jump about under load.
+    if (condition === "temp:rise") return this.opts.tempRiseDebounceMs;
     if (condition.startsWith("temp:")) return this.opts.tempDebounceMs;
     if (condition.startsWith("system:")) return this.opts.systemDownMs;
     return 0; // offline: the threshold already is the delay
