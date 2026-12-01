@@ -13,6 +13,13 @@ const OPTS: AlertOptions = {
   alarmDebounceMs: 10 * S,
   cellDebounceMs: 120 * S,
   channelDebounceMs: 120 * S,
+  tempDebounceMs: 30 * S,
+  tempMarginC: 5,
+  tempFallbackC: 45,
+  tempCapC: 55,
+  bmsTempScale: 10,
+  tempRiseC: 5,
+  tempRiseWindowMs: 60 * S,
   clearMs: 60 * S,
   offlineMs: 10 * MIN,
   systemDownMs: 3 * MIN,
@@ -25,6 +32,8 @@ const OK: SystemHealth = { mqttConnected: true, mqttError: null, dbError: null, 
 
 type Opts = {
   alarms?: Record<string, boolean>;
+  temps?: number[];
+  tripRaw?: number;
   cells?: number[];
   replay?: boolean;
   pack?: string;
@@ -38,12 +47,13 @@ function reading(at: number, o: Opts = {}) {
       schema: 2,
       replay: o.replay,
       bms_status: o.channelClosed === undefined ? undefined : { channel_closed: o.channelClosed },
+      bms_setpoints_raw: o.tripRaw === undefined ? undefined : { over_temperature: o.tripRaw },
       telemetry: {
         total_voltage_v: 13.2,
         total_current_a: o.current ?? -2.5,
         soc_percent: 80,
         cell_voltages_v: o.cells ?? [3.3, 3.3, 3.3, 3.3],
-        module_temps_c: [30],
+        module_temps_c: o.temps ?? [30],
       },
       alarms: { over_current: false, over_discharge: false, over_charge: false, over_temperature: false, cell_string_error: false, ...o.alarms },
     },
@@ -452,5 +462,66 @@ describe("analysis in the message", () => {
     assert.equal(sent.length, 1, "the alert still goes out");
     assert.match(sent[0][2], /13\.2 V/);
     assert.equal(n.stats.analysisFailed, 1);
+  });
+});
+
+describe("temperature", () => {
+  it("takes its threshold from the pack's own trip point", () => {
+    // The BMS is set to trip at 35 C; we want to hear about it at 30.
+    const e = new AlertEngine(OPTS, T0);
+    assert.deepEqual(run(e, T0, T0 + 2 * MIN, { temps: [29.5], tripRaw: 350 }), []);
+    const ev = run(e, T0 + 2 * MIN, T0 + 4 * MIN, { temps: [31], tripRaw: 350 });
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].condition, "temp:high");
+    assert.match(ev[0].detail, /pack's own trip point \(30\.0 C\)/);
+  });
+
+  it("falls back when the pack reports no trip point", () => {
+    const e = new AlertEngine(OPTS, T0);
+    assert.deepEqual(run(e, T0, T0 + 2 * MIN, { temps: [44] }), []);
+    const ev = run(e, T0 + 2 * MIN, T0 + 4 * MIN, { temps: [46] });
+    assert.equal(ev[0].condition, "temp:high");
+    assert.match(ev[0].detail, /default trip point \(45\.0 C\)/);
+  });
+
+  it("will not let a raised BMS trip point switch the alert off", () => {
+    // Someone sets the BMS to 90 C. The derived threshold is capped, so
+    // monitoring does not quietly follow a setting upwards.
+    const e = new AlertEngine(OPTS, T0);
+    const ev = run(e, T0, T0 + 2 * MIN, { temps: [56], tripRaw: 900 });
+    assert.equal(ev.length, 1);
+    assert.match(ev[0].detail, /\(55\.0 C\)/);
+  });
+
+  it("ignores a trip point that cannot be right, rather than trusting it", () => {
+    // Raw 35 at a scale of 10 is 3.5 C. The scale is wrong, not the pack,
+    // and a 3.5 C threshold would alert constantly while a misread of the
+    // other kind would never alert at all.
+    const e = new AlertEngine(OPTS, T0);
+    assert.deepEqual(run(e, T0, T0 + 2 * MIN, { temps: [30], tripRaw: 35 }), []);
+    const ev = run(e, T0 + 2 * MIN, T0 + 4 * MIN, { temps: [46], tripRaw: 35 });
+    assert.match(ev[0].detail, /default trip point/);
+  });
+
+  it("catches a sensor climbing fast at any temperature", () => {
+    // 26 to 35 in half a minute: the shape of the real event on 1 Dec,
+    // which never came near any absolute limit.
+    const e = new AlertEngine(OPTS, T0);
+    run(e, T0, T0 + 1 * MIN, { temps: [26] });
+    const ev = run(e, T0 + 1 * MIN, T0 + 2 * MIN, { temps: [35] });
+    const rise = ev.filter((x) => x.condition === "temp:rise");
+    assert.equal(rise.length, 1);
+    assert.match(rise[0].detail, /Up 9\.0 C/);
+  });
+
+  it("does not call a slow drift a rise", () => {
+    const e = new AlertEngine(OPTS, T0);
+    let t = T0;
+    for (const c of [26, 27, 28, 29, 30, 31]) {
+      run(e, t, t + 5 * MIN, { temps: [c] });
+      t += 5 * MIN;
+    }
+    // 5 C overall, but never 5 C inside the 60 s window.
+    assert.equal(e.active().some((a) => a.condition === "temp:rise"), false);
   });
 });

@@ -22,6 +22,10 @@ export function conditionLabel(condition: string): string {
       return "High cell imbalance";
     case "channel:open":
       return "Channel open (relays off)";
+    case "temp:high":
+      return "Temperature near the trip point";
+    case "temp:rise":
+      return "Temperature climbing fast";
     case "offline":
       return "Pack offline";
     case "system:mqtt":

@@ -14,6 +14,8 @@
  *   cell:silent    a channel reads outside the plausible band (bad tap, dead)
  *   cell:spread    max - min cell voltage above the threshold
  *   channel:open   the BMS says its charge/discharge channel is open
+ *   temp:high      a sensor is near the BMS's own trip point
+ *   temp:rise      a sensor is climbing fast, at any temperature
  *   offline        no reading from a pack for offlineMs
  *   system:mqtt    ingest has lost the MQTT broker
  *   system:db      the database refuses writes; readings pile up in memory
@@ -35,6 +37,26 @@ export type AlertOptions = {
    * but a momentary flicker during switching is not.
    */
   channelDebounceMs: number;
+  /** Temperature checks: short, because a real thermal event is not noise. */
+  tempDebounceMs: number;
+  /**
+   * How far below the BMS's own over-temperature trip to raise, so the
+   * warning arrives before the protection does rather than alongside it.
+   */
+  tempMarginC: number;
+  /** Used when the pack does not report its trip point. */
+  tempFallbackC: number;
+  /**
+   * A derived threshold is never allowed above this. The BMS trip point is
+   * a setting someone can raise, and monitoring that quietly follows it
+   * upwards is monitoring that can be switched off by accident.
+   */
+  tempCapC: number;
+  /** Raw count to degrees for the reported over-temperature setpoint. */
+  bmsTempScale: number;
+  /** Raise temp:rise when a sensor climbs this much within the window. */
+  tempRiseC: number;
+  tempRiseWindowMs: number;
   /** A raised condition must be false this long before it is cleared. */
   clearMs: number;
   /** No reading for this long = offline. */
@@ -137,6 +159,41 @@ export class AlertEngine {
   private expectedSilence = new Map<string, number>();
   /** Packs whose channel bit contradicts their current; warned once each. */
   private warnedChannelPolarity = new Set<string>();
+  /** Recent (time, hottest sensor) per pack, for the rate-of-rise check. */
+  private tempHistory = new Map<string, { at: number; c: number }[]>();
+  /** Packs whose reported trip point did not make sense; warned once each. */
+  private warnedTempSetpoint = new Set<string>();
+
+  /**
+   * Where temp:high fires for this pack.
+   *
+   * The BMS broadcasts its own over-temperature trip point, so the warning
+   * tracks whatever the pack is actually set to rather than a number in our
+   * config that drifts out of step with it. We raise a margin below the trip
+   * so the message arrives before the protection cuts the channel.
+   *
+   * Two guards. A derived threshold is capped, because the trip point is a
+   * setting and monitoring that follows it upwards without limit can be
+   * disabled by raising it. And a value that does not land in a plausible
+   * range is ignored, which is what keeps an unconfirmed scale factor from
+   * silently turning this alert off — the fallback applies instead.
+   */
+  private tempLimitFor(r: Reading): { limit: number; from: "bms" | "default" } {
+    const raw = r.bmsSetpoints?.over_temperature;
+    if (raw !== undefined) {
+      const tripC = raw / this.opts.bmsTempScale;
+      if (tripC >= 20 && tripC <= 100) {
+        return { limit: Math.min(tripC - this.opts.tempMarginC, this.opts.tempCapC), from: "bms" };
+      }
+      if (!this.warnedTempSetpoint.has(r.packId)) {
+        this.warnedTempSetpoint.add(r.packId);
+        console.warn(
+          `[alerts] ${r.packId} reports an over-temperature trip of ${raw} raw, which is ${tripC} C at the configured scale — not plausible, so temp:high falls back to ${this.opts.tempFallbackC} C`,
+        );
+      }
+    }
+    return { limit: Math.min(this.opts.tempFallbackC, this.opts.tempCapC), from: "default" };
+  }
   private startedAt: number;
 
   constructor(opts: AlertOptions, now: number, restored: ActiveRecord[] = []) {
@@ -225,6 +282,37 @@ export class AlertEngine {
         now,
       );
     }
+    // Temperature. Every sensor the pack reports, including the host.
+    const temps = r.moduleTemps.map((t) => t.value);
+    if (r.hostTemp !== null) temps.push(r.hostTemp);
+    if (temps.length) {
+      const hottest = Math.max(...temps);
+      const { limit, from } = this.tempLimitFor(r);
+      this.setTruth(
+        pack,
+        "temp:high",
+        hottest >= limit,
+        `${hottest.toFixed(1)} C, within ${this.opts.tempMarginC} C of the ${from === "bms" ? "pack's own" : "default"} trip point (${limit.toFixed(1)} C). ${summary}`,
+        now,
+      );
+
+      // Rate of rise, which catches a thermal event while it is still cool.
+      const history = this.tempHistory.get(pack) ?? [];
+      history.push({ at: now, c: hottest });
+      const cutoff = now - this.opts.tempRiseWindowMs;
+      while (history.length > 1 && history[0].at < cutoff) history.shift();
+      this.tempHistory.set(pack, history);
+      const coolest = history.reduce((a, b) => (b.c < a.c ? b : a));
+      const climb = hottest - coolest.c;
+      const over = history.length > 1 && climb >= this.opts.tempRiseC && coolest.at < now;
+      this.setTruth(
+        pack,
+        "temp:rise",
+        over,
+        `Up ${climb.toFixed(1)} C in ${Math.round((now - coolest.at) / 1000)} s, now ${hottest.toFixed(1)} C. ${summary}`,
+        now,
+      );
+    }
     if (r.spreadMv !== null) {
       const spreadKey = keyOf(pack, "cell:spread");
       const raised = this.states.get(spreadKey)?.active ?? false;
@@ -275,6 +363,9 @@ export class AlertEngine {
     if (condition.startsWith("alarm:")) return this.opts.alarmDebounceMs;
     if (condition.startsWith("cell:")) return this.opts.cellDebounceMs;
     if (condition === "channel:open") return this.opts.channelDebounceMs;
+    // A thermal event is not something to sit on, and unlike cell spread it
+    // does not jump about under load.
+    if (condition.startsWith("temp:")) return this.opts.tempDebounceMs;
     if (condition.startsWith("system:")) return this.opts.systemDownMs;
     return 0; // offline: the threshold already is the delay
   }

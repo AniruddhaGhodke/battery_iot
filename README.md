@@ -164,6 +164,12 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `ALERT_MUTE_PACKS` | empty | `device_id`s that never alert |
 | `ALERT_OFFLINE_MIN` | 10 | No reading this long = pack offline |
 | `ALERT_CHANNEL_DEBOUNCE_S` | 120 | How long the channel must read open before alerting |
+| `ALERT_TEMP_DEBOUNCE_S` | 30 | Temperature checks are short: a thermal event is not noise |
+| `ALERT_TEMP_MARGIN_C` | 5 | How far below the pack's own trip point to warn |
+| `ALERT_TEMP_FALLBACK_C` | 45 | Used when the pack reports no trip point |
+| `ALERT_TEMP_CAP_C` | 55 | A derived threshold is never higher than this, so raising the BMS setpoint cannot switch the alert off |
+| `BMS_TEMP_SCALE` | 10 | Raw count to °C for the reported setpoint. A value that scales to an implausible temperature is ignored in favour of the fallback |
+| `ALERT_TEMP_RISE_C` / `ALERT_TEMP_RISE_WINDOW_S` | 5 / 60 | Rate-of-rise trigger |
 | `CELL_SILENT_MV` | 2000 | Below this, a channel counts as not reporting: left out of the spread, the minimum and the average, and raised as `cell:silent` |
 | `CELL_IMPLAUSIBLE_MV` | 4000 | And at or above this. No LFP cell reaches 4 V, so a channel there is measuring a fault, not a cell — typically the high half of an open sense tap, whose low half trips `CELL_SILENT_MV` |
 | `ALERT_SPREAD_MV` | 100 | Cell spread alert threshold |
@@ -210,6 +216,8 @@ Ingest sends a WhatsApp message to everyone in `ALERT_RECIPIENTS` when:
 | Cell not reporting | a channel reads outside `CELL_SILENT_MV`–`CELL_IMPLAUSIBLE_MV` (2.00–4.00 V) for 2 min — an open sense tap, or a dead cell | gone for 2 min |
 | High cell imbalance | spread ≥ `ALERT_SPREAD_MV` (100 mV) for 2 min | below `ALERT_SPREAD_CLEAR_MV`, default 80 % of that, for 2 min |
 | Channel open (relays off) | the BMS reports its channel open for `ALERT_CHANNEL_DEBOUNCE_S` (2 min) | it reports the channel closed again |
+| Temperature near the trip point | any sensor within `ALERT_TEMP_MARGIN_C` (5 °C) of the pack's own over-temperature setpoint, for 30 s | back below it |
+| Temperature climbing fast | any sensor up `ALERT_TEMP_RISE_C` (5 °C) inside `ALERT_TEMP_RISE_WINDOW_S` (60 s) | the climb stops |
 | Pack offline | no reading for `ALERT_OFFLINE_MIN` (10 min) | the next reading ("back online") |
 | MQTT broker unreachable | ingest disconnected for 3 min | connected for 60 s |
 | Database unreachable | writes failing, readings piling up in memory, for 3 min | writes succeed for 60 s |
