@@ -101,7 +101,7 @@ export const config = {
     mutedPacks: list(process.env.ALERT_MUTE_PACKS),
     alarmDebounceMs: int(process.env.ALERT_DEBOUNCE_S, 10) * 1000,
     cellDebounceMs: int(process.env.ALERT_CELL_DEBOUNCE_S, 120) * 1000,
-    channelDebounceMs: int(process.env.ALERT_CHANNEL_DEBOUNCE_S, 120) * 1000,
+    channelDebounceMs: int(process.env.ALERT_CHANNEL_DEBOUNCE_S, 30) * 1000,
     // Temperature. The trip point comes from the pack itself where it
     // reports one; these are the margin, the fallback and the hard cap.
     tempDebounceMs: int(process.env.ALERT_TEMP_DEBOUNCE_S, 30) * 1000,

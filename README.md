@@ -163,7 +163,7 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `ALERT_RECIPIENTS` | empty | Numbers with country code, comma separated |
 | `ALERT_MUTE_PACKS` | empty | `device_id`s that never alert |
 | `ALERT_OFFLINE_MIN` | 10 | No reading this long = pack offline |
-| `ALERT_CHANNEL_DEBOUNCE_S` | 120 | How long the channel must read open before alerting |
+| `ALERT_CHANNEL_DEBOUNCE_S` | 30 | How long the channel must read open before alerting. Short, because a protection trip can close itself again once the pack cools |
 | `ALERT_TEMP_DEBOUNCE_S` | 30 | Temperature checks are short: a thermal event is not noise |
 | `ALERT_TEMP_MARGIN_C` | 5 | How far below the pack's own trip point to warn |
 | `ALERT_TEMP_FALLBACK_C` | 45 | Used when the pack reports no trip point |
@@ -216,7 +216,7 @@ Ingest sends a WhatsApp message to everyone in `ALERT_RECIPIENTS` when:
 | BMS alarm flag (over-current, over-discharge, over-charge, over-temperature, cell string error) | the flag is set for 10 s | it is off for 60 s |
 | Cell not reporting | a channel reads outside `CELL_SILENT_MV`–`CELL_IMPLAUSIBLE_MV` (2.00–4.00 V) for 2 min — an open sense tap, or a dead cell | gone for 2 min |
 | High cell imbalance | spread ≥ `ALERT_SPREAD_MV` (100 mV) for 2 min | below `ALERT_SPREAD_CLEAR_MV`, default 80 % of that, for 2 min |
-| Channel open (relays off) | the BMS reports its channel open for `ALERT_CHANNEL_DEBOUNCE_S` (2 min) | it reports the channel closed again |
+| Channel open (relays off) | the BMS reports its channel open for `ALERT_CHANNEL_DEBOUNCE_S` (30 s) | it reports the channel closed again |
 | Temperature near the trip point | any sensor within `ALERT_TEMP_MARGIN_C` (5 °C) of the pack's own over-temperature setpoint, for 30 s | back below it |
 | Temperature climbing fast | any sensor up `ALERT_TEMP_RISE_C` (5 °C) inside `ALERT_TEMP_RISE_WINDOW_S` (60 s), raised on sight | the climb stops |
 | Pack offline | no reading for `ALERT_OFFLINE_MIN` (10 min) | the next reading ("back online") |

@@ -12,7 +12,7 @@ const MIN = 60 * S;
 const OPTS: AlertOptions = {
   alarmDebounceMs: 10 * S,
   cellDebounceMs: 120 * S,
-  channelDebounceMs: 120 * S,
+  channelDebounceMs: 30 * S,
   tempDebounceMs: 30 * S,
   tempMarginC: 5,
   tempFallbackC: 45,
@@ -557,5 +557,19 @@ describe("the 1 December heat test, replayed", () => {
       t += 3 * S;
     }
     assert.ok(after.some((x) => x.condition === "temp:rise" && x.kind === "cleared"));
+  });
+});
+
+describe("a protection trip that recovers on its own", () => {
+  it("still reports the relays opening and closing", () => {
+    // Over-temperature opens both relays; the pack cools and the BMS closes
+    // them again about a minute later. The whole episode has to be
+    // reported, not quietly missed because it ended.
+    const e = new AlertEngine(OPTS, T0);
+    run(e, T0, T0 + 2 * MIN, { channelClosed: true, current: -4 });
+    const open = run(e, T0 + 2 * MIN, T0 + 3 * MIN, { channelClosed: false, current: 0 });
+    assert.equal(open.filter((x) => x.condition === "channel:open" && x.kind === "raised").length, 1);
+    const back = run(e, T0 + 3 * MIN, T0 + 5 * MIN, { channelClosed: true, current: -4 });
+    assert.equal(back.filter((x) => x.condition === "channel:open" && x.kind === "cleared").length, 1);
   });
 });

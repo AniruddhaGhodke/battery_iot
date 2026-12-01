@@ -31,10 +31,12 @@ export type AlertOptions = {
   /** Cell checks must fail this long (spread jumps under load, at top of charge). */
   cellDebounceMs: number;
   /**
-   * The channel must read open this long before it is raised. A pack that is
-   * switched deliberately, from the control page or at the BMS, still
-   * alerts — an open channel is worth knowing about however it got there —
-   * but a momentary flicker during switching is not.
+   * The channel must read open this long before it is raised. Short,
+   * because a protection trip can clear itself: the BMS opens both relays
+   * on over-temperature and closes them again once the pack cools, and a
+   * long debounce would let the whole episode pass unreported. A pack
+   * switched deliberately alerts too — an open channel is worth knowing
+   * about however it got there.
    */
   channelDebounceMs: number;
   /** Temperature checks: short, because a real thermal event is not noise. */
