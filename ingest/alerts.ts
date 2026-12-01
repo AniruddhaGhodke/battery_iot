@@ -17,6 +17,7 @@
  *   temp:high      a sensor is near the BMS's own trip point
  *   temp:rise      a sensor is climbing fast, at any temperature
  *   current:high   current is near the BMS's own over-current trip
+ *   cell:low       a cell is near the BMS's own over-discharge cut-off
  *   offline        no reading from a pack for offlineMs
  *   system:mqtt    ingest has lost the MQTT broker
  *   system:db      the database refuses writes; readings pile up in memory
@@ -74,6 +75,23 @@ export type AlertOptions = {
   currentDebounceMs: number;
   /** Raw count to amps for the reported over-current setpoint. */
   bmsCurrentScale: number;
+  /**
+   * Cell voltage, against the pack's own over-discharge cut-off. The
+   * margin is added rather than subtracted: this limit is approached from
+   * above, as the pack empties.
+   */
+  cellLowMarginV: number;
+  /** Used when the pack reports no cut-off. Below the LFP knee. */
+  cellLowFallbackV: number;
+  /**
+   * A derived threshold is never allowed below this, so lowering the BMS
+   * cut-off cannot quietly switch the warning off — the mirror of the cap
+   * on the temperature limit.
+   */
+  cellLowFloorV: number;
+  cellLowDebounceMs: number;
+  /** Raw count to volts for the reported setpoints (hundredths). */
+  bmsVoltScale: number;
   /** Raise temp:rise when a sensor climbs this much within the window. */
   tempRiseC: number;
   tempRiseWindowMs: number;
@@ -194,6 +212,7 @@ export class AlertEngine {
   /** Packs whose reported trip point did not make sense; warned once each. */
   private warnedTempSetpoint = new Set<string>();
   private warnedCurrentSetpoint = new Set<string>();
+  private warnedCellLowSetpoint = new Set<string>();
 
   /**
    * Where temp:high fires for this pack.
@@ -313,6 +332,20 @@ export class AlertEngine {
         now,
       );
     }
+    // Cell voltage, against the pack's own over-discharge cut-off. Uses
+    // the lowest cell that is actually reporting: one below the silent
+    // floor is a dead channel, and cell:silent has that.
+    if (r.cellMin !== null) {
+      const limit = this.cellLowLimitFor(r);
+      this.setTruth(
+        pack,
+        "cell:low",
+        r.cellMin <= limit,
+        `Lowest cell ${r.cellMin.toFixed(3)} V, at or below the warning level of ${limit.toFixed(3)} V. ${summary}`,
+        now,
+      );
+    }
+
     // Current, against the pack's own over-current trip where it reports
     // one. Magnitude: the limit applies to charge and discharge alike.
     if (r.current !== null) {
@@ -406,13 +439,18 @@ export class AlertEngine {
   }
 
   private debounceFor(condition: string): number {
-    if (condition.startsWith("alarm:")) return this.opts.alarmDebounceMs;
-    if (condition.startsWith("cell:")) return this.opts.cellDebounceMs;
+    // Exact matches first. A prefix test placed above one of these will
+    // swallow it silently and the condition will quietly use the wrong
+    // delay — which is how cell:low first shipped with the 120 s meant for
+    // cell:spread and never raised inside a two-minute test.
+    if (condition === "cell:low") return this.opts.cellLowDebounceMs;
     if (condition === "channel:open") return this.opts.channelDebounceMs;
+    if (condition === "current:high") return this.opts.currentDebounceMs;
     // A thermal event is not something to sit on, and unlike cell spread it
     // does not jump about under load.
-    if (condition === "current:high") return this.opts.currentDebounceMs;
     if (condition === "temp:rise") return this.opts.tempRiseDebounceMs;
+    if (condition.startsWith("alarm:")) return this.opts.alarmDebounceMs;
+    if (condition.startsWith("cell:")) return this.opts.cellDebounceMs;
     if (condition.startsWith("temp:")) return this.opts.tempDebounceMs;
     if (condition.startsWith("system:")) return this.opts.systemDownMs;
     return 0; // offline: the threshold already is the delay
@@ -446,6 +484,24 @@ export class AlertEngine {
       }
     }
     return this.opts.currentFallbackA > 0 ? this.opts.currentFallbackA : null;
+  }
+
+  /** Where cell:low fires: a margin above the pack's own cut-off. */
+  private cellLowLimitFor(r: Reading): number {
+    const raw = r.bmsSetpoints?.over_discharge;
+    if (raw !== undefined) {
+      const cutoffV = raw / this.opts.bmsVoltScale;
+      if (cutoffV >= 1.5 && cutoffV <= 3.2) {
+        return Math.max(cutoffV + this.opts.cellLowMarginV, this.opts.cellLowFloorV);
+      }
+      if (!this.warnedCellLowSetpoint.has(r.packId)) {
+        this.warnedCellLowSetpoint.add(r.packId);
+        console.warn(
+          `[alerts] ${r.packId} reports an over-discharge cut-off of ${raw} raw, which is ${cutoffV} V at the configured scale — not plausible, so cell:low falls back to ${this.opts.cellLowFallbackV} V`,
+        );
+      }
+    }
+    return Math.max(this.opts.cellLowFallbackV, this.opts.cellLowFloorV);
   }
 
   private clearFor(condition: string): number {

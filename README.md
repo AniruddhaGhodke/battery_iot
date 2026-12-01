@@ -172,6 +172,10 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `ALERT_CURRENT_MARGIN_PCT` | 10 | How far below the pack's own over-current trip to warn. A percentage, because pack ratings differ by an order of magnitude |
 | `ALERT_CURRENT_FALLBACK_A` | 0 (off) | Used when the pack reports no trip point. There is no amperage that is wrong for every pack, so this stays off rather than guessing |
 | `ALERT_CURRENT_DEBOUNCE_S` / `BMS_CURRENT_SCALE` | 10 / 10 | Dwell before raising; raw count to amps |
+| `ALERT_CELL_LOW_MARGIN_MV` | 100 | How far above the pack's own over-discharge cut-off to warn |
+| `ALERT_CELL_LOW_FALLBACK_MV` | 2800 | Used when the pack reports no cut-off — below the LFP knee |
+| `ALERT_CELL_LOW_FLOOR_MV` | 2500 | The warning never drops below this, so lowering the BMS cut-off cannot switch it off |
+| `ALERT_CELL_LOW_DEBOUNCE_S` / `BMS_VOLT_SCALE` | 10 / 100 | Dwell before raising; raw count to volts (hundredths) |
 | `ALERT_TEMP_RISE_C` / `ALERT_TEMP_RISE_WINDOW_S` | 5 / 60 | Rate-of-rise trigger |
 | `ALERT_TEMP_RISE_DEBOUNCE_S` | 0 | Rate of rise raises on sight: the climb is already measured over a minute, so a second dwell filter only delays it past the end of a short excursion |
 | `CELL_SILENT_MV` | 2000 | Below this, a channel counts as not reporting: left out of the spread, the minimum and the average, and raised as `cell:silent` |
@@ -223,6 +227,7 @@ Ingest sends a WhatsApp message to everyone in `ALERT_RECIPIENTS` when:
 | Temperature near the trip point | any sensor within `ALERT_TEMP_MARGIN_C` (5 °C) of the pack's own over-temperature setpoint, for 30 s | back below it |
 | Temperature climbing fast | any sensor up `ALERT_TEMP_RISE_C` (5 °C) inside `ALERT_TEMP_RISE_WINDOW_S` (60 s), raised on sight | the climb stops |
 | Current near the trip point | charge or discharge within `ALERT_CURRENT_MARGIN_PCT` (10 %) of the pack's own over-current setpoint, for 10 s. Off until a pack reports one, unless `ALERT_CURRENT_FALLBACK_A` is set | back below it |
+| Cell near the over-discharge cut-off | the lowest reporting cell within `ALERT_CELL_LOW_MARGIN_MV` (100 mV) of the pack's own cut-off, for 10 s, and never below `ALERT_CELL_LOW_FLOOR_MV` (2.50 V) | back above it |
 | Pack offline | no reading for `ALERT_OFFLINE_MIN` (10 min) | the next reading ("back online") |
 | MQTT broker unreachable | ingest disconnected for 3 min | connected for 60 s |
 | Database unreachable | writes failing, readings piling up in memory, for 3 min | writes succeed for 60 s |

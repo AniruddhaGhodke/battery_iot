@@ -22,6 +22,11 @@ const OPTS: AlertOptions = {
   currentFallbackA: 0,
   currentDebounceMs: 10 * S,
   bmsCurrentScale: 10,
+  cellLowMarginV: 0.1,
+  cellLowFallbackV: 2.8,
+  cellLowFloorV: 2.5,
+  cellLowDebounceMs: 10 * S,
+  bmsVoltScale: 100,
   tempRiseC: 5,
   tempRiseWindowMs: 60 * S,
   tempRiseDebounceMs: 0,
@@ -40,6 +45,7 @@ type Opts = {
   temps?: number[];
   tripRaw?: number;
   currentTripRaw?: number;
+  dischargeCutRaw?: number;
   cells?: number[];
   replay?: boolean;
   pack?: string;
@@ -54,9 +60,13 @@ function reading(at: number, o: Opts = {}) {
       replay: o.replay,
       bms_status: o.channelClosed === undefined ? undefined : { channel_closed: o.channelClosed },
       bms_setpoints_raw:
-        o.tripRaw === undefined && o.currentTripRaw === undefined
+        o.tripRaw === undefined && o.currentTripRaw === undefined && o.dischargeCutRaw === undefined
           ? undefined
-          : { over_temperature: o.tripRaw, over_current: o.currentTripRaw },
+          : {
+              over_temperature: o.tripRaw,
+              over_current: o.currentTripRaw,
+              over_discharge: o.dischargeCutRaw,
+            },
       telemetry: {
         total_voltage_v: 13.2,
         total_current_a: o.current ?? -2.5,
@@ -620,5 +630,43 @@ describe("current", () => {
     // load; raw 12500 would be 1,250 A and never alert. Neither is used.
     const e = new AlertEngine({ ...OPTS, currentFallbackA: 0 }, T0);
     assert.deepEqual(run(e, T0, T0 + 5 * MIN, { current: -20, currentTripRaw: 30_000 }), []);
+  });
+});
+
+describe("over-discharge", () => {
+  it("warns above the pack's own cut-off, not when it is reached", () => {
+    // Cut-off 2.30 V, so warn at 2.40 and leave time to act.
+    const e = new AlertEngine(OPTS, T0);
+    assert.deepEqual(run(e, T0, T0 + MIN, { cells: [3.3, 2.55, 3.3], dischargeCutRaw: 230 }), []);
+    const ev = run(e, T0 + MIN, T0 + 2 * MIN, { cells: [3.3, 2.38, 3.3], dischargeCutRaw: 230 });
+    const low = ev.find((x) => x.condition === "cell:low");
+    assert.ok(low);
+    // 2.30 + 0.10 is below the 2.50 floor, so the floor is what applies.
+    assert.match(low.detail, /Lowest cell 2\.380 V, at or below the warning level of 2\.500 V/);
+  });
+
+  it("falls back below the LFP knee when no cut-off is reported", () => {
+    const e = new AlertEngine(OPTS, T0);
+    assert.deepEqual(run(e, T0, T0 + MIN, { cells: [3.3, 2.85, 3.3] }), []);
+    const ev = run(e, T0 + MIN, T0 + 2 * MIN, { cells: [3.3, 2.79, 3.3] });
+    assert.ok(ev.some((x) => x.condition === "cell:low"));
+  });
+
+  it("will not let a lowered cut-off switch the warning off", () => {
+    // Someone sets the BMS to 1.80 V. The warning still fires at the floor
+    // rather than following it down to a voltage that ruins cells.
+    const e = new AlertEngine(OPTS, T0);
+    const ev = run(e, T0, T0 + 2 * MIN, { cells: [3.3, 2.49, 3.3], dischargeCutRaw: 180 });
+    const low = ev.find((x) => x.condition === "cell:low");
+    assert.ok(low);
+    assert.match(low.detail, /warning level of 2\.500 V/);
+  });
+
+  it("leaves a dead channel to cell:silent", () => {
+    // 0.123 V is the broken tap from 1 Dec, not an over-discharged cell:
+    // it is excluded from cellMin, so this rule never sees it.
+    const e = new AlertEngine(OPTS, T0);
+    const ev = run(e, T0, T0 + 3 * MIN, { cells: [3.3, 0.123, 3.3] });
+    assert.deepEqual(ev.map((x) => x.condition), ["cell:silent"]);
   });
 });

@@ -28,6 +28,8 @@ export function conditionLabel(condition: string): string {
       return "Temperature climbing fast";
     case "current:high":
       return "Current near the trip point";
+    case "cell:low":
+      return "Cell near the over-discharge cut-off";
     case "offline":
       return "Pack offline";
     case "system:mqtt":
