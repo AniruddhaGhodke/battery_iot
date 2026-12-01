@@ -109,6 +109,11 @@ export const config = {
     tempFallbackC: int(process.env.ALERT_TEMP_FALLBACK_C, 45),
     tempCapC: int(process.env.ALERT_TEMP_CAP_C, 55),
     bmsTempScale: int(process.env.BMS_TEMP_SCALE, 10),
+    currentMarginPct: int(process.env.ALERT_CURRENT_MARGIN_PCT, 10),
+    // 0 = off until a pack reports its own trip point.
+    currentFallbackA: int(process.env.ALERT_CURRENT_FALLBACK_A, 0),
+    currentDebounceMs: int(process.env.ALERT_CURRENT_DEBOUNCE_S, 10) * 1000,
+    bmsCurrentScale: int(process.env.BMS_CURRENT_SCALE, 10),
     tempRiseC: int(process.env.ALERT_TEMP_RISE_C, 5),
     tempRiseWindowMs: int(process.env.ALERT_TEMP_RISE_WINDOW_S, 60) * 1000,
     tempRiseDebounceMs: int(process.env.ALERT_TEMP_RISE_DEBOUNCE_S, 0) * 1000,

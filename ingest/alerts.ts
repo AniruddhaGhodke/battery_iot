@@ -16,6 +16,7 @@
  *   channel:open   the BMS says its charge/discharge channel is open
  *   temp:high      a sensor is near the BMS's own trip point
  *   temp:rise      a sensor is climbing fast, at any temperature
+ *   current:high   current is near the BMS's own over-current trip
  *   offline        no reading from a pack for offlineMs
  *   system:mqtt    ingest has lost the MQTT broker
  *   system:db      the database refuses writes; readings pile up in memory
@@ -56,6 +57,23 @@ export type AlertOptions = {
   tempCapC: number;
   /** Raw count to degrees for the reported over-temperature setpoint. */
   bmsTempScale: number;
+  /**
+   * Current, the same way: the trip point comes from the pack where it
+   * reports one. The margin is a percentage rather than an absolute,
+   * because pack ratings differ by an order of magnitude and 5 A is
+   * either nothing or everything depending on which pack it is.
+   */
+  currentMarginPct: number;
+  /**
+   * Used when the pack reports no trip point. Zero turns the check off,
+   * which is the right default: unlike temperature there is no amperage
+   * that is wrong for every pack, and a guessed limit would either cry
+   * wolf on a big pack or stay silent on a small one.
+   */
+  currentFallbackA: number;
+  currentDebounceMs: number;
+  /** Raw count to amps for the reported over-current setpoint. */
+  bmsCurrentScale: number;
   /** Raise temp:rise when a sensor climbs this much within the window. */
   tempRiseC: number;
   tempRiseWindowMs: number;
@@ -175,6 +193,7 @@ export class AlertEngine {
   private tempHistory = new Map<string, { at: number; c: number }[]>();
   /** Packs whose reported trip point did not make sense; warned once each. */
   private warnedTempSetpoint = new Set<string>();
+  private warnedCurrentSetpoint = new Set<string>();
 
   /**
    * Where temp:high fires for this pack.
@@ -294,6 +313,21 @@ export class AlertEngine {
         now,
       );
     }
+    // Current, against the pack's own over-current trip where it reports
+    // one. Magnitude: the limit applies to charge and discharge alike.
+    if (r.current !== null) {
+      const limit = this.currentLimitFor(r);
+      if (limit !== null) {
+        this.setTruth(
+          pack,
+          "current:high",
+          Math.abs(r.current) >= limit,
+          `${Math.abs(r.current).toFixed(1)} A, within ${this.opts.currentMarginPct}% of the trip point (${limit.toFixed(0)} A). ${summary}`,
+          now,
+        );
+      }
+    }
+
     // Temperature. Every sensor the pack reports, including the host.
     const temps = r.moduleTemps.map((t) => t.value);
     if (r.hostTemp !== null) temps.push(r.hostTemp);
@@ -377,6 +411,7 @@ export class AlertEngine {
     if (condition === "channel:open") return this.opts.channelDebounceMs;
     // A thermal event is not something to sit on, and unlike cell spread it
     // does not jump about under load.
+    if (condition === "current:high") return this.opts.currentDebounceMs;
     if (condition === "temp:rise") return this.opts.tempRiseDebounceMs;
     if (condition.startsWith("temp:")) return this.opts.tempDebounceMs;
     if (condition.startsWith("system:")) return this.opts.systemDownMs;
@@ -390,6 +425,27 @@ export class AlertEngine {
     // Clearing above the raise point would drop an alert whose condition is
     // still true, and it would immediately raise again.
     return Math.min(configured, this.opts.spreadMv);
+  }
+
+  /**
+   * Where current:high fires, or null when there is nothing to go on. Same
+   * shape as the temperature limit: the pack's own setting, a margin below
+   * it, and a plausibility check so an unconfirmed scale cannot quietly
+   * disable the rule by producing an absurd threshold.
+   */
+  private currentLimitFor(r: Reading): number | null {
+    const raw = r.bmsSetpoints?.over_current;
+    if (raw !== undefined) {
+      const tripA = raw / this.opts.bmsCurrentScale;
+      if (tripA >= 1 && tripA <= 2_000) return tripA * (1 - this.opts.currentMarginPct / 100);
+      if (!this.warnedCurrentSetpoint.has(r.packId)) {
+        this.warnedCurrentSetpoint.add(r.packId);
+        console.warn(
+          `[alerts] ${r.packId} reports an over-current trip of ${raw} raw, which is ${tripA} A at the configured scale — not plausible, so current:high uses ${this.opts.currentFallbackA || "nothing"}`,
+        );
+      }
+    }
+    return this.opts.currentFallbackA > 0 ? this.opts.currentFallbackA : null;
   }
 
   private clearFor(condition: string): number {

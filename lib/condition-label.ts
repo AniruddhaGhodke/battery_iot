@@ -26,6 +26,8 @@ export function conditionLabel(condition: string): string {
       return "Temperature near the trip point";
     case "temp:rise":
       return "Temperature climbing fast";
+    case "current:high":
+      return "Current near the trip point";
     case "offline":
       return "Pack offline";
     case "system:mqtt":

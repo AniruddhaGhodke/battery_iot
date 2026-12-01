@@ -18,6 +18,10 @@ const OPTS: AlertOptions = {
   tempFallbackC: 45,
   tempCapC: 55,
   bmsTempScale: 10,
+  currentMarginPct: 10,
+  currentFallbackA: 0,
+  currentDebounceMs: 10 * S,
+  bmsCurrentScale: 10,
   tempRiseC: 5,
   tempRiseWindowMs: 60 * S,
   tempRiseDebounceMs: 0,
@@ -35,6 +39,7 @@ type Opts = {
   alarms?: Record<string, boolean>;
   temps?: number[];
   tripRaw?: number;
+  currentTripRaw?: number;
   cells?: number[];
   replay?: boolean;
   pack?: string;
@@ -48,7 +53,10 @@ function reading(at: number, o: Opts = {}) {
       schema: 2,
       replay: o.replay,
       bms_status: o.channelClosed === undefined ? undefined : { channel_closed: o.channelClosed },
-      bms_setpoints_raw: o.tripRaw === undefined ? undefined : { over_temperature: o.tripRaw },
+      bms_setpoints_raw:
+        o.tripRaw === undefined && o.currentTripRaw === undefined
+          ? undefined
+          : { over_temperature: o.tripRaw, over_current: o.currentTripRaw },
       telemetry: {
         total_voltage_v: 13.2,
         total_current_a: o.current ?? -2.5,
@@ -571,5 +579,46 @@ describe("a protection trip that recovers on its own", () => {
     assert.equal(open.filter((x) => x.condition === "channel:open" && x.kind === "raised").length, 1);
     const back = run(e, T0 + 3 * MIN, T0 + 5 * MIN, { channelClosed: true, current: -4 });
     assert.equal(back.filter((x) => x.condition === "channel:open" && x.kind === "cleared").length, 1);
+  });
+});
+
+describe("current", () => {
+  it("warns before the pack's own over-current trip", () => {
+    // A pack set to trip at 125 A: warn from 112.5 A, charging or
+    // discharging, so the message arrives before the contactor opens.
+    const e = new AlertEngine(OPTS, T0);
+    assert.deepEqual(run(e, T0, T0 + MIN, { current: -100, currentTripRaw: 1250 }), []);
+    const ev = run(e, T0 + MIN, T0 + 2 * MIN, { current: -118, currentTripRaw: 1250 });
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].condition, "current:high");
+    assert.match(ev[0].detail, /118\.0 A, within 10% of the trip point \(113 A\)/);
+  });
+
+  it("applies to charging as well as discharging", () => {
+    const e = new AlertEngine(OPTS, T0);
+    const ev = run(e, T0, T0 + 2 * MIN, { current: 118, currentTripRaw: 1250 });
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].condition, "current:high");
+  });
+
+  it("stays off when nothing says what the limit is", () => {
+    // No reported setpoint and no configured fallback: there is no
+    // amperage that is wrong for every pack, so the rule does not guess.
+    const e = new AlertEngine(OPTS, T0);
+    assert.deepEqual(run(e, T0, T0 + 5 * MIN, { current: -400 }), []);
+  });
+
+  it("uses a configured fallback when there is one", () => {
+    const e = new AlertEngine({ ...OPTS, currentFallbackA: 50 }, T0);
+    const ev = run(e, T0, T0 + 2 * MIN, { current: -60 });
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].condition, "current:high");
+  });
+
+  it("ignores a trip point that cannot be right", () => {
+    // Raw 125 at a scale of 10 is 12.5 A, which would alert on normal
+    // load; raw 12500 would be 1,250 A and never alert. Neither is used.
+    const e = new AlertEngine({ ...OPTS, currentFallbackA: 0 }, T0);
+    assert.deepEqual(run(e, T0, T0 + 5 * MIN, { current: -20, currentTripRaw: 30_000 }), []);
   });
 });
