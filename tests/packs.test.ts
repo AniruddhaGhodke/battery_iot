@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { Sql } from "postgres";
 import { PackRegistry } from "../ingest/packs.ts";
@@ -150,5 +151,22 @@ describe("setpoints the BMS reports", () => {
     packs.noteSetpoints("WHO", { over_discharge: 2500 });
     await settled();
     assert.equal(writes.filter((w) => w.includes("bms_setpoints")).length, 0);
+  });
+});
+
+describe("the registry is actually wired up", () => {
+  it("has every note* method called from the ingest loop", () => {
+    // noteSetpoints shipped on 27 Nov, tested and never called: one edit in
+    // a batch failed, the call after it never landed, and nothing noticed
+    // for twelve days. Unit tests invoke these directly and an uncalled
+    // public method is legal TypeScript, so neither catches it. This does.
+    const read = (f: string) => readFileSync(new URL(`../ingest/${f}`, import.meta.url), "utf8");
+    const registry = read("packs.ts");
+    const main = read("main.ts");
+    const methods = [...registry.matchAll(/^ {2}(note[A-Z]\w*)\(/gm)].map((m) => m[1]);
+    assert.ok(methods.length >= 3, `expected to find the note* methods, got ${methods.join(", ")}`);
+    for (const m of methods) {
+      assert.ok(main.includes(`.${m}(`), `PackRegistry.${m} is never called from main.ts`);
+    }
   });
 });

@@ -181,6 +181,7 @@ function store(packId: number | null, reading: Reading) {
   notifier.observe(reading);
   lastReading.set(reading.packId, { currentA: reading.current, at: Date.now() });
   packs.noteIdentity(reading.packId, reading.deviceUid, reading.firmwareVersion, reading.timeSynced);
+  packs.noteSetpoints(reading.packId, reading.bmsSetpoints);
   if (SLUG_INDEX >= 0) {
     const slug = reading.topic.split("/")[SLUG_INDEX];
     if (slug) packs.noteTopic(reading.packId, slug);
