@@ -35,6 +35,19 @@ export const REPORTED_KEYS = [
   "charge_recovery",
   "discharge_recovery",
   "balance_start",
+  // From bms_additional_raw, which the gateway added later. Same idea: raw
+  // counts, straight off the wire. Having these observable is what lets a
+  // written setpoint be verified rather than assumed.
+  "low_voltage_power_off_protection",
+  "low_voltage_power_off_delay",
+  "precharge_delay",
+  "differential_pressure",
+  "low_temperature_setting",
+  "hall_sensor_type",
+  "fan_start",
+  "ptc_start",
+  "default_channel_state",
+  "mos_status",
 ] as const;
 
 export type ReportedKey = (typeof REPORTED_KEYS)[number];
@@ -52,17 +65,41 @@ export const REPORTED_FOR_FIELD: Record<string, ReportedKey> = {
   bms_charge_recovery_v: "charge_recovery",
   bms_discharge_recovery_v: "discharge_recovery",
   bms_balance_start_v: "balance_start",
+  bms_power_off_v: "low_voltage_power_off_protection",
+  bms_power_off_delay_s: "low_voltage_power_off_delay",
+  bms_precharge_delay_s: "precharge_delay",
+  bms_cell_diff_v: "differential_pressure",
+  bms_low_temperature_c: "low_temperature_setting",
+  bms_hall_sensor: "hall_sensor_type",
+  bms_fan_start_c: "fan_start",
+  bms_ptc_start_c: "ptc_start",
+  bms_power_on_default: "default_channel_state",
 };
+
+/**
+ * The fields the pack does not broadcast, so a write to them cannot be
+ * checked. bms_auto_balance is the one that matters: the protocol has no
+ * read-back for it, so the dashboard has to say the write was sent rather
+ * than claim it was applied.
+ */
+export function isVerifiable(fieldKey: string): boolean {
+  return fieldKey in REPORTED_FOR_FIELD;
+}
 
 /**
  * Reads the `bms_setpoints_raw` object out of a telemetry payload. Returns
  * null when the pack sends none — firmware before this change does not, and
  * an absent group must not read as a limit of zero.
  */
-export function parseReportedSetpoints(v: unknown): ReportedSetpoints | null {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-  const d = v as Record<string, unknown>;
+export function parseReportedSetpoints(...docs: unknown[]): ReportedSetpoints | null {
   const out: ReportedSetpoints = {};
+  for (const doc of docs) mergeReported(out, doc);
+  return Object.keys(out).length ? out : null;
+}
+
+function mergeReported(out: ReportedSetpoints, v: unknown): void {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return;
+  const d = v as Record<string, unknown>;
   for (const k of REPORTED_KEYS) {
     const n = d[k];
     // 16-bit counts off the wire; anything else is not from this protocol.
@@ -70,7 +107,6 @@ export function parseReportedSetpoints(v: unknown): ReportedSetpoints | null {
       out[k] = n;
     }
   }
-  return Object.keys(out).length ? out : null;
 }
 
 /** True when two readings of the setpoints differ. */

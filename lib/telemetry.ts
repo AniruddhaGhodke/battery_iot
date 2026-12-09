@@ -277,7 +277,7 @@ export function parseReading(
     firmwareVersion: fw ? fw.slice(0, 32) : null,
     // The firmware sets this explicitly; older builds omit it and fake a clock.
     timeSynced: d.time_synced === true,
-    bmsSetpoints: parseReportedSetpoints(d.bms_setpoints_raw),
+    bmsSetpoints: parseReportedSetpoints(d.bms_setpoints_raw, d.bms_additional_raw),
     channelClosed: parseChannelClosed(d.bms_status),
     topic,
     ts: orderingTime(receivedAt, deviceTime, timeOk, replay, clockToleranceS),

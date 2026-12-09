@@ -11,6 +11,7 @@ import {
 import { CONTROL_ACTIONS, interlockError, validateControl } from "../lib/pack-control.ts";
 import {
   canEncode,
+  canFrames,
   CONFIG_FIELDS,
   fieldError,
   FIELD_BY_KEY,
@@ -33,6 +34,7 @@ const OPTS = {
   firmwareBaseUrl: "https://bms.example.com",
   otaDownloadTimeoutMs: 900_000,
   otaRestartGraceMs: 300_000,
+  verifyTimeoutMs: 120_000,
 };
 
 const IMAGE = {
@@ -320,23 +322,25 @@ describe("timeouts", () => {
   });
 });
 
-describe("pending fields", () => {
-  it("refuses a setting the firmware does not forward yet, even if it is in range", () => {
+describe("settable fields", () => {
+  it("still refuses a value in the wrong units", () => {
+    // 2500 was the old millivolt spelling. In volts it is far out of range,
+    // and rejecting it is what stops 25.00 V reaching a protection limit.
     const v = validateSettings({ bms_over_discharge_v: 2500 });
     assert.equal(v.ok, false);
-    assert.match(v.ok === false ? v.errors[0] : "", /does not forward this yet/);
+    assert.match(v.ok === false ? v.errors[0] : "", /must be 2–3 V\/cell/);
   });
 
-  it("refuses the whole request if any field is pending", () => {
+  it("refuses the whole request if any field is bad", () => {
     const v = validateSettings({ telemetry_interval_ms: 5000, bms_over_charge_v: 3650 });
     assert.equal(v.ok, false);
   });
 
-  it("only exposes the gateway settings as sendable today", () => {
-    assert.deepEqual(
-      sendableFields().map((f) => f.key),
-      ["device_id", "can_baud_kbps", "telemetry_interval_ms"],
-    );
+  it("exposes every field now that the scales are confirmed", () => {
+    const keys = sendableFields().map((f) => f.key);
+    assert.equal(keys.length, 22);
+    assert.deepEqual(keys.slice(0, 3), ["device_id", "can_baud_kbps", "telemetry_interval_ms"]);
+    assert.ok(keys.includes("bms_over_discharge_v"));
   });
 
   it("offers 250 kbps only, so the BMS link cannot be silenced from here", () => {
@@ -770,10 +774,180 @@ describe("BMS setpoint units", () => {
     assert.notEqual(fieldError(FIELD_BY_KEY.bms_capacity_ah, 9_000), null);
   });
 
-  it("keeps every BMS field pending until a pack confirms the scale", () => {
+  it("sends every BMS field now that a live pack has confirmed the scales", () => {
     const bms = CONFIG_FIELDS.filter((f) => f.target === "bms");
     assert.equal(bms.length, 19);
-    assert.equal(bms.every((f) => f.pending), true);
-    assert.equal(validateSettings({ bms_over_discharge_v: 2.3 }).ok, false);
+    assert.equal(bms.some((f) => f.pending), false);
+    assert.equal(validateSettings({ bms_over_discharge_v: 2.3 }).ok, true);
+  });
+
+  it("turns settings into the frames the BMS expects", () => {
+    // The values BMS_7823ADD5D8C4 reported on 9 Dec, sent back unchanged.
+    const v = validateSettings({
+      bms_over_discharge_v: 2.45,
+      bms_over_charge_v: 3.55,
+      bms_over_current_a: 30,
+      bms_over_temperature_c: 45,
+      bms_capacity_ah: 100,
+      bms_series_count: 40,
+    });
+    assert.ok(v.ok);
+    assert.deepEqual(
+      canFrames(v.settings).map((f) => [f.key, f.cmd, f.value]),
+      [
+        ["bms_over_discharge_v", 0x01, 245],
+        ["bms_over_charge_v", 0x05, 355],
+        ["bms_over_current_a", 0x02, 300],
+        ["bms_over_temperature_c", 0x06, 450],
+        ["bms_capacity_ah", 0x03, 1000],
+        ["bms_series_count", 0x04, 40],
+      ],
+    );
+  });
+
+  it("keeps the inverted on/off encoding of the balancing command", () => {
+    // 0x08 is the one command in the protocol where 2 is on and 1 is off.
+    for (const value of [2, 1]) {
+      const v = validateSettings({ bms_auto_balance: value });
+      assert.ok(v.ok);
+      assert.deepEqual(canFrames(v.settings), [{ key: "bms_auto_balance", cmd: 0x08, value }]);
+    }
+  });
+
+  it("leaves the gateway's own settings off the CAN bus", () => {
+    const v = validateSettings({ telemetry_interval_ms: 30_000, device_id: "PACK_A" });
+    assert.ok(v.ok);
+    assert.deepEqual(canFrames(v.settings), []);
+  });
+});
+
+describe("writing a setpoint to the BMS", () => {
+  const sp = (over: Record<string, number> = {}) => ({
+    over_discharge: 245,
+    over_current: 300,
+    over_temperature: 450,
+    ...over,
+  });
+
+  it("publishes the frames and waits rather than calling it applied", async () => {
+    const { m, published } = manager();
+    const req = await m.submit("P1", { bms_over_discharge_v: 2.5 }, "ameya");
+    await settled();
+    assert.deepEqual(JSON.parse(published[0].payload), {
+      target_uid: "AABBCCDDEEFF",
+      bms_over_discharge_v: 2.5,
+      bms_can: [{ cmd: 1, value: 250 }],
+    });
+
+    // The gateway says it put the frame on CAN. That is not the BMS
+    // agreeing to it.
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
+    await settled();
+    assert.equal(req.status, "verifying");
+  });
+
+  it("is applied once the pack reports the value back", async () => {
+    const { m } = manager();
+    const req = await m.submit("P1", { bms_over_discharge_v: 2.5 }, "ameya");
+    await settled();
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
+    await settled();
+
+    // Still the old value: not yet.
+    m.onTelemetry("P1", null, sp());
+    await settled();
+    assert.equal(req.status, "verifying");
+
+    m.onTelemetry("P1", null, sp({ over_discharge: 250 }));
+    await settled();
+    assert.equal(req.status, "applied");
+  });
+
+  it("does not judge a mismatch until the wait is over", async () => {
+    // A broadcast composed before our write landed still shows the old
+    // value. Failing on that would reject writes that were about to work.
+    const { m } = manager();
+    const req = await m.submit("P1", { bms_over_discharge_v: 2.9 }, "ameya");
+    await settled();
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
+    await settled();
+    m.onTelemetry("P1", null, sp());
+    await settled();
+    assert.equal(req.status, "verifying");
+    // It arrives a moment later.
+    m.onTelemetry("P1", null, sp({ over_discharge: 290 }));
+    await settled();
+    assert.equal(req.status, "applied");
+  });
+
+  it("is rejected when the BMS is still reporting the old value at the end", async () => {
+    // A setpoint outside the BMS's own range is dropped without a word.
+    // The only way to know is that it goes on reporting the old one.
+    const { m } = manager();
+    const req = await m.submit("P1", { bms_over_discharge_v: 2.9 }, "ameya");
+    await settled();
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
+    await settled();
+    m.onTelemetry("P1", null, sp());
+    m.tick(Date.now() + OPTS.verifyTimeoutMs + 1000);
+    await settled();
+    assert.equal(req.status, "rejected");
+    assert.match(req.error ?? "", /still reporting over_discharge=245 not 290/);
+    assert.match(req.error ?? "", /out of its own range/);
+  });
+
+  it("times out rather than hanging when the pack never reports", async () => {
+    const { m } = manager();
+    const req = await m.submit("P1", { bms_over_discharge_v: 2.5 }, "ameya");
+    await settled();
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
+    await settled();
+    m.tick(Date.now() + OPTS.verifyTimeoutMs + 1000);
+    await settled();
+    assert.equal(req.status, "timeout");
+    assert.match(req.error ?? "", /has not broadcast these settings since/);
+  });
+
+  it("checks every field in one request before calling any of it applied", async () => {
+    const { m } = manager();
+    const req = await m.submit(
+      "P1",
+      { bms_over_discharge_v: 2.5, bms_over_temperature_c: 50 },
+      "ameya",
+    );
+    await settled();
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
+    await settled();
+    // One of the two took; the other did not, and that only counts once
+    // the pack has had its chance.
+    m.onTelemetry("P1", null, sp({ over_discharge: 250 }));
+    await settled();
+    assert.equal(req.status, "verifying");
+    m.tick(Date.now() + OPTS.verifyTimeoutMs + 1000);
+    await settled();
+    assert.equal(req.status, "rejected");
+    assert.match(req.error ?? "", /over_temperature=450 not 500/);
+    assert.equal(/over_discharge/.test(req.error ?? ""), false, "the one that took is not named");
+  });
+
+  it("does not wait on a field the pack never broadcasts", async () => {
+    // Automatic balancing has no read-back in the protocol, so there is
+    // nothing to verify and holding the request open would be dishonest.
+    const { m } = manager();
+    const req = await m.submit("P1", { bms_auto_balance: 2 }, "ameya");
+    await settled();
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
+    await settled();
+    assert.equal(req.status, "applied");
+  });
+
+  it("leaves a gateway-only change alone", async () => {
+    const { m, published } = manager();
+    const req = await m.submit("P1", { telemetry_interval_ms: 30_000 }, "ameya");
+    await settled();
+    assert.equal("bms_can" in JSON.parse(published[0].payload), false);
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
+    await settled();
+    assert.equal(req.status, "applied");
   });
 });

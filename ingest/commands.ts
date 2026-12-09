@@ -23,6 +23,7 @@
 import type { Sql } from "postgres";
 import type { MqttClient } from "mqtt";
 import {
+  canFrames,
   type ConfigSettings,
   isFinal,
   RESTART_GRACE_MS,
@@ -36,6 +37,11 @@ import {
   urlError,
   versionError,
 } from "../lib/firmware.ts";
+import {
+  isVerifiable,
+  REPORTED_FOR_FIELD,
+  type ReportedSetpoints,
+} from "../lib/bms-setpoints.ts";
 import {
   type ControlAction,
   type ControlValue,
@@ -53,6 +59,14 @@ export type ConfigRequest = {
   settings: ConfigSettings;
   /** OTA only: the image being installed, and the version to expect back. */
   firmware: { id: number; version: string; sha256: string } | null;
+  /**
+   * BMS setpoints: what we told the pack, as raw counts, and what it has to
+   * report back before this counts as applied. Empty for anything that only
+   * touches the gateway.
+   */
+  expect: { key: string; reported: string; value: number }[];
+  /** The last setpoints the pack broadcast while we were verifying. */
+  lastReported?: ReportedSetpoints;
   status: RequestStatus;
   /** This setting restarts the device, so a silence is expected. */
   restarts: boolean;
@@ -87,6 +101,12 @@ export type CommandOptions = {
   otaDownloadTimeoutMs: number;
   /** After "installed", how long the reboot and reconnect may take. */
   otaRestartGraceMs: number;
+  /**
+   * How long to wait for the BMS to broadcast a setpoint we wrote. Its
+   * configuration groups come round every few seconds, so this only has to
+   * cover a slow cycle plus the telemetry interval.
+   */
+  verifyTimeoutMs: number;
 };
 
 /** What the manager needs from the rest of ingest. */
@@ -274,6 +294,7 @@ export class ConfigManager {
       packId: target.packId,
       kind: "ota",
       settings: {},
+      expect: [],
       firmware: { id: image.id, version: image.version, sha256: image.sha256 },
       status: "pending",
       // It stops publishing while it downloads, then restarts.
@@ -376,6 +397,8 @@ export class ConfigManager {
     if (!v.ok) throw new ConfigError("invalid settings", 400, v.errors);
 
     const target = this.address(deviceId);
+    // The BMS writes, already converted to the counts the protocol carries.
+    const frames = canFrames(v.settings);
 
     const now = Date.now();
     const rows = await this.sql<{ id: string }[]>`
@@ -397,6 +420,9 @@ export class ConfigManager {
       kind: "config",
       settings: v.settings,
       firmware: null,
+      expect: frames
+        .filter((f) => isVerifiable(f.key))
+        .map((f) => ({ key: f.key, reported: REPORTED_FOR_FIELD[f.key], value: f.value })),
       status: "pending",
       restarts: v.restarts,
       requestedAt: now,
@@ -411,7 +437,15 @@ export class ConfigManager {
     const topic = topicFor(this.opts.setTopic, target.slug);
     // target_uid is what makes a shared topic safe: every board checks it and
     // only the addressed one acts (firmware: commandTargetsThisDevice).
-    const body = JSON.stringify({ target_uid: target.uid, ...v.settings });
+    const body = JSON.stringify({
+      target_uid: target.uid,
+      ...v.settings,
+      // The BMS commands go as finished numbers: a header byte and the
+      // 16-bit value, exactly what goes on CAN id 0xF4. The gateway does no
+      // arithmetic on them, so there is no second copy of the scale table
+      // to drift out of step with this one.
+      ...(frames.length ? { bms_can: frames.map((f) => ({ cmd: f.cmd, value: f.value })) } : {}),
+    });
     // Not retained: a retained configuration would be redelivered on every
     // reconnect and reapplied, which is the wrong behaviour for a command.
     this.client.publish(topic, body, { qos: 1, retain: false }, (err) => {
@@ -466,6 +500,7 @@ export class ConfigManager {
       kind: "control",
       settings: {},
       firmware: null,
+      expect: [],
       status: "pending",
       restarts: false,
       requestedAt: now,
@@ -532,6 +567,21 @@ export class ConfigManager {
         ["pending", "sent"],
       );
       console.log(`[config] #${req.id} ${req.deviceId} acknowledged, waiting for it to come back`);
+    } else if (req.expect.length) {
+      // The gateway has put the frames on CAN. The BMS does not answer a
+      // write, so nothing is proven yet: wait for it to broadcast the
+      // values. A setpoint it considers out of range is dropped silently,
+      // and that is indistinguishable from success until it reports.
+      req.status = "verifying";
+      req.ackedAt = Date.now();
+      void this.persist(
+        req.id,
+        { status: "verifying", acked_at: new Date(req.ackedAt), ack: this.sql.json(doc as never) },
+        ["pending", "sent"],
+      );
+      console.log(
+        `[config] #${req.id} ${req.deviceId} sent to the BMS, waiting for it to report back ${req.expect.map((e) => `${e.reported}=${e.value}`).join(" ")}`,
+      );
     } else {
       void this.finish(req.id, "applied", ack.error, doc);
     }
@@ -542,9 +592,24 @@ export class ConfigManager {
    * version it reports decides the outcome — a board that rolled itself back
    * is publishing again, but is not running what we sent.
    */
-  onTelemetry(deviceId: string, firmwareVersion?: string | null) {
+  onTelemetry(deviceId: string, firmwareVersion?: string | null, setpoints?: ReportedSetpoints | null) {
     for (const r of this.open.values()) {
-      if (r.deviceId !== deviceId || r.status !== "restarting") continue;
+      if (r.deviceId !== deviceId) continue;
+      if (r.status === "verifying") {
+        if (!setpoints) continue; // nothing to check against yet
+        r.lastReported = setpoints;
+        // Only a match ends the wait. A broadcast that still shows the old
+        // value proves nothing on its own: the BMS may not have applied it
+        // yet, or the frame may have been composed before our write landed.
+        // Judging a mismatch here would fail writes that were about to
+        // succeed, so that verdict waits for the timeout.
+        if (this.mismatches(r, setpoints).length === 0) {
+          void this.finish(r.id, "applied", null, r.ack);
+          console.log(`[config] #${r.id} ${deviceId} confirmed by the pack`);
+        }
+        continue;
+      }
+      if (r.status !== "restarting") continue;
       if (r.kind === "ota" && r.firmware) {
         if (!firmwareVersion) {
           // Nothing to compare against yet; wait for the grace period rather
@@ -571,6 +636,16 @@ export class ConfigManager {
     }
   }
 
+  /** Which expected values the pack is not reporting, described for a human. */
+  private mismatches(r: ConfigRequest, seen: ReportedSetpoints): string[] {
+    const out: string[] = [];
+    for (const e of r.expect) {
+      const got = seen[e.reported as keyof ReportedSetpoints];
+      if (got !== e.value) out.push(`${e.reported}=${got ?? "nothing"} not ${e.value}`);
+    }
+    return out;
+  }
+
   /** Gives up on requests the device never answered. */
   tick(now = Date.now()) {
     for (const r of this.open.values()) {
@@ -587,6 +662,26 @@ export class ConfigManager {
               ? "the device never acknowledged the update. It was either not listening, or it refused the command without reporting why — check its console"
               : "no acknowledgement from the device",
           );
+        }
+      } else if (r.status === "verifying") {
+        if (r.ackedAt !== null && now - r.ackedAt >= this.opts.verifyTimeoutMs) {
+          // Time is up, so a mismatch is now a verdict rather than a guess.
+          const wrong = r.lastReported ? this.mismatches(r, r.lastReported) : [];
+          if (wrong.length) {
+            void this.finish(
+              r.id,
+              "rejected",
+              `the BMS is still reporting ${wrong.join(", ")}. It did not take the value — most likely out of its own range, which it refuses without saying so`,
+              r.ack,
+            );
+          } else {
+            void this.finish(
+              r.id,
+              "timeout",
+              "the gateway put the command on CAN, but the pack has not broadcast these settings since, so there is no way to tell whether the BMS took them",
+              r.ack,
+            );
+          }
         }
       } else if (r.status === "downloading") {
         if (now - r.requestedAt >= this.opts.otaDownloadTimeoutMs) {

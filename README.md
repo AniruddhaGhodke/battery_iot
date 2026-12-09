@@ -191,6 +191,7 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `CONFIG_SET_TOPIC` / `CONFIG_ACK_TOPIC` | `emspl/a7f3c2/{slug}/config/set` / `…/ack` | Topic templates; `{slug}` is the pack's own segment |
 | `CONFIG_ACK_TIMEOUT_S` | 20 | No acknowledgement within this and the request is given up on |
 | `CONFIG_RESTART_GRACE_S` | 120 | How long telemetry may take to return after an acknowledged restart |
+| `CONFIG_VERIFY_TIMEOUT_S` | 120 | How long a BMS setpoint write waits for the pack to broadcast the new value back |
 | `CONTROL_SET_TOPIC` / `CONTROL_ACK_TOPIC` | `emspl/a7f3c2/{slug}/control/set` / `…/ack` | Channel control topics, deliberately separate from configuration |
 | `CONTROL_EXPIRY_S` | 60 | A control command the firmware receives after this must be ignored |
 | `CONTROL_MAX_CURRENT_A` | 5 | The channel is not opened above this current |
@@ -422,12 +423,14 @@ it arrived on.
 bitrate command, so 500 would silence the BMS link; the field is kept only so
 a pack can be put back if it is ever mis-set by other means.
 
-**Defined but not sendable yet** — the BMS accepts all of these on CAN id
-`0xF4`, but two things have to be settled before the dashboard writes one.
-The gateway has to forward them from MQTT; and the units have to be known.
-`validateSettings` refuses them until the `pending` flag is cleared.
+**BMS protection setpoints** — these go to the BMS itself, on CAN id `0xF4`.
+Each command is three bytes: the header below, then the value high byte, then
+the low byte. The dashboard converts to raw counts before publishing and the
+gateway does not scale anything, so there is only ever one copy of the scale
+table (`canScale` in `lib/pack-config.ts`) and the number verified is the
+number sent.
 
-The units are the harder of the two. Each command is three bytes — a header
+The units took the longest to settle. Each command is three bytes — a header
 and a 16-bit value — and the protocol document (V9.8, page 19) gives units
 for 3 of its 28 commands. Nothing in it says whether a current limit is amps
 or tenths of an amp, and the document and the working firmware already
@@ -444,9 +447,9 @@ and `canEncode` applies it. One pack was found running a balance-start of
 3.78 V, which the original 3.70 V ceiling would have refused outright.
 
 What settles the rest is the BMS itself. It broadcasts its own configuration in
-sending groups 1, 2, 5 and 6, and the gateway now forwards those numbers
-**unscaled** as `bms_setpoints_raw`. Ingest stores the latest set on
-`packs.bms_setpoints` (written only when it changes, since it is
+sending groups 1, 2, 5 and 6, and the gateway forwards those numbers
+**unscaled** as `bms_setpoints_raw` and `bms_additional_raw`. Ingest stores the
+latest set on `packs.bms_setpoints` (written only when it changes, since it is
 configuration arriving with every reading) and /settings shows each raw count
 beside its field. Comparing one against the value on the BMS's own display
 fixes that field's scale; see `lib/bms-setpoints.ts`.
@@ -473,39 +476,76 @@ fixes that field's scale; see `lib/bms-setpoints.ts`.
 | `bms_power_on_default` | `0x0C` | on / off | commissioning |
 | `bms_precharge_delay_s` | `0x16` | 0–600 s | commissioning |
 
-### For whoever writes the gateway firmware
+### How a setpoint reaches the BMS
 
-Three things the protocol document does not settle, which have to be agreed
-before any of the BMS fields are enabled:
+The server does the scaling; the gateway is a pipe. A setpoint change adds one
+array to the ordinary `config/set` payload, alongside any gateway settings in
+the same request:
 
-1. **Scaling is not stated anywhere.** The protocol gives a 16-bit value per
-   command but never its units — whether a voltage is mV, 10 mV or pack volts,
-   or whether a temperature is whole degrees or tenths. **MQTT carries
-   engineering units** (mV per cell, A, °C) and the firmware owns the
-   conversion, because the firmware can check its own writes against the
-   BMS's broadcast of the same values in groups 1, 2 and 5. A factor-of-ten
-   error on a protection setpoint disables protection, so none of these fields
-   should be enabled until a write has been confirmed by read-back.
-2. **Are the voltage setpoints per cell or per pack?** The fields above assume
-   per cell, which is how a BMS protects cells, but the document does not say.
-   Confirm before enabling.
-3. **`0x08` is encoded backwards from everything else.** Auto-balance uses
+```json
+{
+  "target_uid": "cc67aad5d8c4",
+  "bms_can": [ { "cmd": 1, "value": 290 }, { "cmd": 11, "value": 310 } ]
+}
+```
+
+`cmd` is the command byte from the table above and `value` is the raw 16-bit
+count — already multiplied by that field's `canScale`, already rounded. The
+gateway refuses any command outside those 19 (`BMS_WRITABLE_COMMANDS` in
+`src/configManager.cpp`), refuses a value above 65535, and **refuses the whole
+batch if any entry is bad**: half of a protection change applied leaves the
+pack in neither the old state nor the new one. It then writes each frame to
+`0xF4` as `cmd`, `value >> 8`, `value & 0xFF`, 25 ms apart, and reports in the
+ack how many went out (`bms_can_sent`, `bms_can_failed`). A frame that could
+not be put on the bus comes back as `status: "error"` so the request fails at
+once instead of waiting for a read-back that cannot come.
+
+Scaling lives on the server for one reason: a second copy in firmware is a
+second copy to keep in step, and a factor-of-ten error on a protection
+setpoint disables protection. There is one copy, and the value compared
+against the read-back is the exact value that was sent.
+
+Two things the protocol document still does not settle:
+
+1. **Are the voltage setpoints per cell or per pack?** The fields above assume
+   per cell, which is how a BMS protects cells, and the read-back agrees for
+   `0x01`, `0x05`, `0x0A` and `0x0B` on the packs seen so far. `0x18` (low
+   temperature) has never been confirmed either way — its encoding for a
+   negative value is unknown, so leave it alone.
+2. **`0x08` is encoded backwards from everything else.** Auto-balance uses
    `0x0002` for on and `0x0001` for off, while `0x07`, `0x0C`, `0x0D` and
-   `0x15` all use `0x0001` for on. `lib/pack-config.ts` keeps the inversion,
-   but it is an easy one to get wrong in firmware.
+   `0x15` all use `0x0001` for on. `lib/pack-config.ts` keeps the inversion.
 
-Also worth doing while the firmware is open: **forward the setpoints the BMS
-already broadcasts** (groups 1, 2, 5 and the MOS status in group 81) in the
-telemetry payload. They are on the wire now and simply dropped. That gives
-read-back for nothing, which is how "applied" should really be confirmed, and
-lets the dashboard show the limits in force.
+### How a setpoint write is verified
+
+The BMS does not answer a write. It also drops a value it considers out of its
+own range **silently**, which is indistinguishable from success until it
+broadcasts its configuration again. So an acknowledgement from the gateway only
+proves the frames left the gateway, and the request goes to `verifying` rather
+than `applied`.
+
+From there ingest watches `bms_setpoints_raw` on every reading from that pack:
+
+- every expected field reports the value that was sent → `applied`
+- a mismatch → **nothing yet**, because the pack may still be broadcasting the
+  old value from before the write
+- still mismatched after `CONFIG_VERIFY_TIMEOUT_S` (120 s) → `rejected`, naming
+  each field and the raw count it is still reporting ("the BMS is still
+  reporting `over_discharge_protection=290 not 310`. It did not take the
+  value — most likely out of its own range, which it refuses without saying
+  so")
+- the pack never broadcast those fields at all → `timeout`
+
+A field the BMS does not broadcast cannot be verified this way
+(`isVerifiable` in `lib/bms-setpoints.ts`); those finish on the gateway's
+acknowledgement, as the gateway's own settings do.
 
 ### Channel control
 
 Opening and closing the pack's channel is a control action, not a setting, and
 is handled separately (`lib/pack-control.ts`, the Channel control section on
-/settings). Like the setpoints it is **pending** until the gateway firmware
-forwards it.
+/settings). Unlike the setpoints it is still **pending**: the gateway does not
+forward `0x07` yet, and it should not until the interlocks below are agreed.
 
 **The protocol has one channel command, not two.** `0x07` switches the channel
 as a whole; there is no separate charge-relay and discharge-relay command,
@@ -569,9 +609,10 @@ is the contract. On `emspl/a7f3c2/<slug>/config/ack`:
 | `sent` | The broker accepted the publish — **not** proof the device applied it |
 | `downloading` | OTA only: the pack is pulling the image over HTTPS |
 | `restarting` | Acknowledged; waiting for the pack to come back |
-| `applied` | Acknowledged, and for a restart telemetry has resumed |
-| `rejected` | The device refused it, with its reason |
-| `timeout` | No acknowledgement, or it never came back after a restart |
+| `verifying` | BMS setpoint only: the frames are on CAN, waiting for the pack to broadcast the new values back |
+| `applied` | Acknowledged, and for a restart telemetry has resumed or the BMS has confirmed the value |
+| `rejected` | The device refused it, or the BMS silently dropped the value, with the reason |
+| `timeout` | No acknowledgement, it never came back after a restart, or it never broadcast the setpoint |
 | `failed` | The publish itself did not get through (usually the ACL) |
 
 History is in `config_requests`:
@@ -707,6 +748,7 @@ alerting resumes within a minute.
 | Setting | Default | What it covers |
 |---|---|---|
 | `CONFIG_ACK_TIMEOUT_S` | 20 | Waiting for the first word from the device |
+| `CONFIG_VERIFY_TIMEOUT_S` | 120 | Waiting for the BMS to broadcast a setpoint back |
 | `OTA_DOWNLOAD_TIMEOUT_MIN` | 15 | The download itself |
 | `OTA_RESTART_GRACE_MIN` | 5 | Reboot, reconnect, clock sync |
 

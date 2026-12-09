@@ -16,8 +16,8 @@
  * A field marked `pending` is defined but cannot be sent: the gateway
  * firmware does not forward it yet. Sending a key the firmware does not know
  * risks it ignoring the whole message, so `validateSettings` refuses them and
- * the dashboard shows them as awaiting firmware. Clearing the flag once
- * firmware confirms a field is the only change needed to enable it.
+ * the dashboard shows them as awaiting firmware. Nothing here is pending now;
+ * the flag is kept for the next field added ahead of its firmware.
  *
  * Values are engineering units — millivolts, amps, degrees. The raw CAN
  * encoding is the firmware's business, not the dashboard's, which keeps the
@@ -170,7 +170,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x01",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_over_charge_v",
@@ -186,7 +185,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x05",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_over_current_a",
@@ -202,7 +200,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x02",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_over_temperature_c",
@@ -218,7 +215,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x06",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_low_temperature_c",
@@ -236,7 +232,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x18",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_discharge_recovery_v",
@@ -252,7 +247,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x0B",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_charge_recovery_v",
@@ -268,7 +262,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x0A",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_cell_diff_v",
@@ -284,7 +277,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x17",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_power_off_v",
@@ -300,7 +292,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x0E",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_power_off_delay_s",
@@ -315,7 +306,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x0F",
     restarts: false,
-    pending: true,
   },
 
   // ---- balancing ----------------------------------------------------------
@@ -333,7 +323,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x08",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_balance_start_v",
@@ -351,7 +340,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x11",
     restarts: false,
-    pending: true,
   },
 
   // ---- thermal ------------------------------------------------------------
@@ -370,7 +358,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x1A",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_ptc_start_c",
@@ -385,7 +372,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x1B",
     restarts: false,
-    pending: true,
   },
 
   // ---- commissioning ------------------------------------------------------
@@ -404,7 +390,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x03",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_series_count",
@@ -419,7 +404,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x04",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_hall_sensor",
@@ -432,7 +416,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x19",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_power_on_default",
@@ -446,7 +429,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x0C",
     restarts: false,
-    pending: true,
   },
   {
     key: "bms_precharge_delay_s",
@@ -461,7 +443,6 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     target: "bms",
     canCommand: "0x16",
     restarts: false,
-    pending: true,
   },
 ];
 
@@ -530,6 +511,32 @@ export function canEncode(f: FieldSpec, v: number): number {
   return Math.round(v * (f.canScale ?? 1));
 }
 
+/** One BMS command: the protocol's header byte and the 16-bit value. */
+export type CanFrame = { cmd: number; value: number; key: ConfigKey };
+
+/**
+ * The CAN writes a set of settings turns into.
+ *
+ * The conversion from what a person typed to what the wire carries happens
+ * here, once, and the device is handed finished numbers. The alternative —
+ * sending 2.45 and letting the firmware scale it — would put the same table
+ * in two places, and the two drifting apart would write a protection limit
+ * a hundred times wrong with nothing to catch it. Here the value we send is
+ * the value we later compare against what the BMS reports back.
+ *
+ * Gateway settings have no CAN command and are left to the firmware's own
+ * configuration handling.
+ */
+export function canFrames(settings: ConfigSettings): CanFrame[] {
+  const out: CanFrame[] = [];
+  for (const [k, v] of Object.entries(settings)) {
+    const f = FIELD_BY_KEY[k as ConfigKey];
+    if (!f?.canCommand || typeof v !== "number") continue;
+    out.push({ cmd: Number.parseInt(f.canCommand, 16), value: canEncode(f, v), key: f.key });
+  }
+  return out;
+}
+
 /**
  * Checks a settings object from the dashboard. Unknown keys are an error
  * rather than being dropped, so a typo cannot silently send nothing, and
@@ -583,6 +590,10 @@ export type RequestStatus =
   | "sent"
   // OTA only: the device is pulling the image over HTTPS.
   | "downloading"
+  // BMS setpoints: the frame went out, waiting for the pack to report the
+  // value back. The BMS does not acknowledge a CAN write, so this is the
+  // only evidence that it took.
+  | "verifying"
   | "restarting"
   | "applied"
   | "rejected"
@@ -593,6 +604,7 @@ export const STATUS_LABEL: Record<RequestStatus, string> = {
   pending: "Pending",
   sent: "Sent, waiting for the device",
   downloading: "Downloading the image",
+  verifying: "Sent, waiting for the pack to confirm it",
   restarting: "Reconnecting — waiting for the device",
   applied: "Applied",
   rejected: "Rejected by the device",

@@ -186,7 +186,7 @@ function store(packId: number | null, reading: Reading) {
     const slug = reading.topic.split("/")[SLUG_INDEX];
     if (slug) packs.noteTopic(reading.packId, slug);
   }
-  configs?.onTelemetry(reading.packId, reading.firmwareVersion);
+  configs?.onTelemetry(reading.packId, reading.firmwareVersion, reading.bmsSetpoints);
 }
 
 function handleMessage(topic: string, payload: Buffer) {
