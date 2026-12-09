@@ -14,6 +14,11 @@
  *   cell:silent    a channel reads outside the plausible band (bad tap, dead)
  *   cell:spread    max - min cell voltage above the threshold
  *   channel:open   the BMS says its charge/discharge channel is open
+ *   channel:stuck  the channel has stayed open long enough to need a person
+ *   channel:flap   it has tripped and re-closed repeatedly in an hour
+ *   channel:welded current is flowing through a channel the BMS calls open
+ *   setpoint:unsafe   a protection limit the pack reports is not usable
+ *   setpoint:changed  its limits changed and we did not change them
  *   temp:high      a sensor is near the BMS's own trip point
  *   temp:rise      a sensor is climbing fast, at any temperature
  *   current:high   current is near the BMS's own over-current trip
@@ -24,6 +29,14 @@
  */
 
 import { ALARM_KEYS, type Reading } from "../lib/telemetry.ts";
+import {
+  REPORTED_KEYS,
+  type ReportedKey,
+  type ReportedSetpoints,
+  type SetpointScales,
+  setpointFaults,
+  withinBand,
+} from "../lib/bms-setpoints.ts";
 
 export { ALARM_LABELS, conditionLabel } from "../lib/condition-label.ts";
 
@@ -41,6 +54,30 @@ export type AlertOptions = {
    * about however it got there.
    */
   channelDebounceMs: number;
+  /**
+   * How long the channel may stay open before it is treated as stuck
+   * rather than as a trip that will clear itself. The BMS recovers on its
+   * own recovery setpoints within seconds to minutes; past this, nothing
+   * is going to recover it without a person.
+   */
+  channelStuckMs: number;
+  /** Re-closes within the window above which the pack is judged to be flapping. */
+  channelFlapTrips: number;
+  channelFlapWindowMs: number;
+  /**
+   * A setpoint change inside this long after a write of our own is ours,
+   * and not worth a message. Generous: the pack broadcasts its
+   * configuration only now and then.
+   */
+  setpointWriteGraceMs: number;
+  /**
+   * An unexplained setpoint change is a moment, not a state, so it is held
+   * raised this long. Long enough that the message is seen and the value
+   * can be checked, short enough that it clears itself.
+   */
+  setpointChangeHoldMs: number;
+  /** A setpoint condition must hold this long: one garbled broadcast is not news. */
+  setpointDebounceMs: number;
   /** Temperature checks: short, because a real thermal event is not noise. */
   tempDebounceMs: number;
   /**
@@ -213,6 +250,36 @@ export class AlertEngine {
   private warnedTempSetpoint = new Set<string>();
   private warnedCurrentSetpoint = new Set<string>();
   private warnedCellLowSetpoint = new Set<string>();
+  /**
+   * The limits each pack last broadcast, so a change can be noticed. Only
+   * set from a reading, so the first reading after a restart establishes a
+   * baseline rather than alerting on everything at once.
+   */
+  private lastSetpoints = new Map<string, ReportedSetpoints>();
+  /** When the channel last went from open to closed, per pack, for flapping. */
+  private channelCloses = new Map<string, number[]>();
+  /**
+   * Packs seen to report an open channel with no current flowing. That is
+   * proof the channel bit means what we think it means, which is what lets
+   * open-while-carrying-current be read as welded contacts rather than an
+   * inverted bit.
+   */
+  private channelPolarityKnown = new Set<string>();
+  /** Last known channel state per pack, to spot the open -> closed edge. */
+  private channelWasClosed = new Map<string, boolean>();
+  /** An unexplained setpoint change, held raised for a while so it is seen. */
+  private setpointChange = new Map<string, { at: number; detail: string }>();
+  /** When we last applied a setpoint write ourselves, per pack. */
+  private lastOwnWrite = new Map<string, number>();
+
+  /** The scales a raw setpoint count is read with. */
+  private get scales(): SetpointScales {
+    return {
+      volt: this.opts.bmsVoltScale,
+      current: this.opts.bmsCurrentScale,
+      temp: this.opts.bmsTempScale,
+    };
+  }
 
   /**
    * Where temp:high fires for this pack.
@@ -232,7 +299,7 @@ export class AlertEngine {
     const raw = r.bmsSetpoints?.over_temperature;
     if (raw !== undefined) {
       const tripC = raw / this.opts.bmsTempScale;
-      if (tripC >= 20 && tripC <= 100) {
+      if (withinBand("over_temperature", raw, this.scales)) {
         return { limit: Math.min(tripC - this.opts.tempMarginC, this.opts.tempCapC), from: "bms" };
       }
       if (!this.warnedTempSetpoint.has(r.packId)) {
@@ -312,26 +379,11 @@ export class AlertEngine {
         : summary,
       now,
     );
-    // The channel: closed means current can flow. Only alert when the pack
-    // agrees with itself — if it reports the channel open while current is
-    // flowing, the bit means the opposite of what we think, and a wrong-way
-    // alert firing on every healthy pack is worse than no alert at all.
+    // The channel: closed means current can flow.
     if (r.channelClosed !== null) {
-      const contradicted = !r.channelClosed && r.current !== null && Math.abs(r.current) > 1;
-      if (contradicted && !this.warnedChannelPolarity.has(pack)) {
-        this.warnedChannelPolarity.add(pack);
-        console.warn(
-          `[alerts] ${pack} reports its channel open while carrying ${r.current?.toFixed(1)} A — the channel bit looks inverted, so channel alerts are suppressed for it`,
-        );
-      }
-      this.setTruth(
-        pack,
-        "channel:open",
-        !r.channelClosed && !contradicted,
-        `The pack's charge/discharge channel is open, so no current can flow. ${summary}`,
-        now,
-      );
+      this.observeChannel(r, pack, summary, now);
     }
+    this.observeSetpoints(r, pack, summary, now);
     // Cell voltage, against the pack's own over-discharge cut-off. Uses
     // the lowest cell that is actually reporting: one below the silent
     // floor is a dead channel, and cell:silent has that.
@@ -402,6 +454,170 @@ export class AlertEngine {
   }
 
   /**
+   * Everything the channel state tells us.
+   *
+   * Three failures hide behind one bit. The channel being open is the
+   * ordinary one and clears itself when the BMS recovers. Staying open is
+   * the one that needs a person, because nothing else will tell you: a pack
+   * that trips at 02:00 and never comes back looks exactly like one that
+   * recovered, from the outside. And tripping repeatedly is not a recovery
+   * at all — it is the pack closing into a fault that is still there, which
+   * is how contacts get welded.
+   */
+  private observeChannel(r: Reading, pack: string, summary: string, now: number) {
+    const closed = r.channelClosed === true;
+    const carrying = r.current !== null && Math.abs(r.current) > 1;
+
+    // An open channel with nothing flowing is proof the bit reads the way
+    // we think it does. Remember that: it is what separates welded contacts
+    // from a bit that means the opposite, which look identical otherwise.
+    if (!closed && !carrying) this.channelPolarityKnown.add(pack);
+    const polarityKnown = this.channelPolarityKnown.has(pack);
+
+    const welded = !closed && carrying && polarityKnown;
+    const unknownPolarity = !closed && carrying && !polarityKnown;
+
+    if (unknownPolarity && !this.warnedChannelPolarity.has(pack)) {
+      this.warnedChannelPolarity.add(pack);
+      console.warn(
+        `[alerts] ${pack} reports its channel open while carrying ${r.current?.toFixed(1)} A, and has never been seen open with no current — the bit may be inverted, so channel alerts are held off until it is seen open and idle once`,
+      );
+    }
+
+    // Trip counting: an open->closed transition is one recovery.
+    const wasClosed = this.channelWasClosed.get(pack);
+    if (wasClosed === false && closed) {
+      const closes = this.channelCloses.get(pack) ?? [];
+      closes.push(now);
+      const cutoff = now - this.opts.channelFlapWindowMs;
+      while (closes.length && closes[0] < cutoff) closes.shift();
+      this.channelCloses.set(pack, closes);
+    }
+    this.channelWasClosed.set(pack, closed);
+
+    this.setTruth(
+      pack,
+      "channel:open",
+      !closed && !carrying,
+      `The pack's charge/discharge channel is open, so no current can flow. ${summary}`,
+      now,
+    );
+
+    this.setTruth(
+      pack,
+      "channel:welded",
+      welded,
+      `${Math.abs(r.current ?? 0).toFixed(1)} A is flowing through a channel the BMS reports as open. ` +
+        `The contacts are not opening, or the state is being read wrongly — either way the pack cannot be ` +
+        `relied on to disconnect itself. ${summary}`,
+      now,
+    );
+
+    // Stuck open: the ordinary channel:open alert, still raised well after
+    // anything self-recovering would have recovered.
+    const open = this.states.get(keyOf(pack, "channel:open"));
+    const openFor = open?.active ? now - open.since : 0;
+    this.setTruth(
+      pack,
+      "channel:stuck",
+      openFor >= this.opts.channelStuckMs,
+      `The channel has been open for ${Math.round(openFor / 60_000)} minutes and has not recovered on its own. ` +
+        `Something is holding it off — a protection that has not cleared, or a fault. ${summary}`,
+      now,
+    );
+
+    const closes = this.channelCloses.get(pack) ?? [];
+    this.setTruth(
+      pack,
+      "channel:flap",
+      closes.length >= this.opts.channelFlapTrips,
+      `The channel has re-closed ${closes.length} times in the last ` +
+        `${Math.round(this.opts.channelFlapWindowMs / 60_000)} minutes. Repeated tripping means the pack is ` +
+        `closing back into a fault that has not gone away, which wears the contacts and can weld them. ${summary}`,
+      now,
+    );
+  }
+
+  /**
+   * The limits the pack says it is running.
+   *
+   * Two things worth a message. A limit that is not a usable number means
+   * that protection is effectively absent, whatever the BMS display says.
+   * And a limit that changes when we did not change it means someone edited
+   * it on the BMS app, or the pack has lost its configuration — either way
+   * the protection is no longer what anyone agreed it would be.
+   */
+  private observeSetpoints(r: Reading, pack: string, summary: string, now: number) {
+    const seen = r.bmsSetpoints;
+    if (!seen) return;
+
+    const faults = setpointFaults(seen, this.scales);
+    this.setTruth(
+      pack,
+      "setpoint:unsafe",
+      faults.length > 0,
+      `The pack is reporting protection limits that cannot be right: ${faults.map((f) => f.message).join("; ")}. ${summary}`,
+      now,
+    );
+
+    const before = this.lastSetpoints.get(pack);
+    this.lastSetpoints.set(pack, seen);
+
+    // The relay state byte: logged with the context needed to decode it.
+    // The protocol says byte 8 of group 81 holds the charge and discharge
+    // MOS states separately, but not which bit is which or which way round
+    // they read. Two of these lines — one with the channel closed and
+    // current flowing, one with it open — settle it, and a damaged-relay
+    // alert can be built on something observed rather than assumed.
+    if (before && before.mos_status !== seen.mos_status) {
+      console.log(
+        `[alerts] ${pack} mos_status ${before.mos_status ?? "-"} -> ${seen.mos_status ?? "-"} ` +
+          `while channel ${r.channelClosed === null ? "unknown" : r.channelClosed ? "closed" : "open"} ` +
+          `and current ${r.current === null ? "unknown" : `${r.current.toFixed(1)} A`}`,
+      );
+    }
+    if (before) {
+      const changed = REPORTED_KEYS.filter(
+        // mos_status is live state, not configuration: it changes whenever
+        // the relays do, which is not news.
+        (k) => k !== "mos_status" && before[k] !== seen[k],
+      );
+      if (changed.length) {
+        const ours = this.lastOwnWrite.get(pack);
+        const expected = ours !== undefined && now - ours <= this.opts.setpointWriteGraceMs;
+        const words = changed.map((k) => `${k} ${before[k] ?? "-"} -> ${seen[k] ?? "-"}`).join(", ");
+        if (expected) {
+          console.log(`[alerts] ${pack} setpoints changed after our own write: ${words}`);
+        } else {
+          this.setpointChange.set(pack, { at: now, detail: words });
+          console.warn(`[alerts] ${pack} setpoints changed and we did not change them: ${words}`);
+        }
+      }
+    }
+
+    const change = this.setpointChange.get(pack);
+    const holding = change !== undefined && now - change.at <= this.opts.setpointChangeHoldMs;
+    this.setTruth(
+      pack,
+      "setpoint:changed",
+      holding,
+      change
+        ? `The pack's protection limits changed and the change did not come from here: ${change.detail} ` +
+          `(raw counts). Someone has edited them on the BMS, or the BMS has lost its settings. ${summary}`
+        : summary,
+      now,
+    );
+  }
+
+  /**
+   * A setpoint write of ours was applied to this pack, so the change about
+   * to appear in its broadcast is expected rather than someone else's.
+   */
+  noteOwnWrite(pack: string, at = Date.now()) {
+    this.lastOwnWrite.set(pack, at);
+  }
+
+  /**
    * Call every few seconds: checks for silent packs and system health, and
    * moves debounce and clear timers along.
    */
@@ -450,6 +666,12 @@ export class AlertEngine {
     // does not jump about under load.
     if (condition === "temp:rise") return this.opts.tempRiseDebounceMs;
     if (condition.startsWith("alarm:")) return this.opts.alarmDebounceMs;
+    // Welded, stuck and flapping are all channel states; the same short
+    // delay keeps a single odd reading from raising any of them.
+    if (condition.startsWith("channel:")) return this.opts.channelDebounceMs;
+    // A setpoint read is configuration, and one garbled broadcast is not a
+    // configuration change.
+    if (condition.startsWith("setpoint:")) return this.opts.setpointDebounceMs;
     if (condition.startsWith("cell:")) return this.opts.cellDebounceMs;
     if (condition.startsWith("temp:")) return this.opts.tempDebounceMs;
     if (condition.startsWith("system:")) return this.opts.systemDownMs;
@@ -475,7 +697,9 @@ export class AlertEngine {
     const raw = r.bmsSetpoints?.over_current;
     if (raw !== undefined) {
       const tripA = raw / this.opts.bmsCurrentScale;
-      if (tripA >= 1 && tripA <= 2_000) return tripA * (1 - this.opts.currentMarginPct / 100);
+      if (withinBand("over_current", raw, this.scales)) {
+        return tripA * (1 - this.opts.currentMarginPct / 100);
+      }
       if (!this.warnedCurrentSetpoint.has(r.packId)) {
         this.warnedCurrentSetpoint.add(r.packId);
         console.warn(
@@ -491,7 +715,7 @@ export class AlertEngine {
     const raw = r.bmsSetpoints?.over_discharge;
     if (raw !== undefined) {
       const cutoffV = raw / this.opts.bmsVoltScale;
-      if (cutoffV >= 1.5 && cutoffV <= 3.2) {
+      if (withinBand("over_discharge", raw, this.scales)) {
         return Math.max(cutoffV + this.opts.cellLowMarginV, this.opts.cellLowFloorV);
       }
       if (!this.warnedCellLowSetpoint.has(r.packId)) {

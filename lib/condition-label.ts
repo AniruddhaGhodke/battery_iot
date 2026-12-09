@@ -22,6 +22,16 @@ export function conditionLabel(condition: string): string {
       return "High cell imbalance";
     case "channel:open":
       return "Channel open (relays off)";
+    case "channel:stuck":
+      return "Channel still open - not recovering";
+    case "channel:flap":
+      return "Channel tripping repeatedly";
+    case "channel:welded":
+      return "Current flowing through an open channel";
+    case "setpoint:unsafe":
+      return "BMS protection limit not usable";
+    case "setpoint:changed":
+      return "BMS limits changed outside the dashboard";
     case "temp:high":
       return "Temperature near the trip point";
     case "temp:rise":

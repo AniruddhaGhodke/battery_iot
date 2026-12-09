@@ -114,3 +114,150 @@ export function setpointsDiffer(a: ReportedSetpoints | null, b: ReportedSetpoint
   if (a === null || b === null) return a !== b;
   return REPORTED_KEYS.some((k) => a[k] !== b[k]);
 }
+
+/**
+ * What each setpoint is allowed to be, in engineering units.
+ *
+ * Two jobs. A threshold derived from a setpoint uses it to decide whether
+ * the pack's own number can be trusted — a scale that is wrong, or an
+ * EEPROM that has lost its contents, reads as a limit far outside these.
+ * And `setpointFaults` uses it to say so out loud, because a protection
+ * limit that is nonsense is protection that is not there.
+ *
+ * The bounds are deliberately wide: this is "could a sane person have set
+ * this on an LFP pack", not "is this the right value for this pack". A
+ * narrow band here would cry wolf on every unusual but deliberate setting.
+ */
+export type SetpointBand = {
+  /** Which scale turns the raw count into the unit below. */
+  scale: "volt" | "current" | "temp" | "none";
+  min: number;
+  max: number;
+  label: string;
+  unit: string;
+  /** What is lost when this one is wrong. */
+  protects: string;
+};
+
+export const SETPOINT_BANDS: Partial<Record<ReportedKey, SetpointBand>> = {
+  over_discharge: {
+    scale: "volt", min: 1.5, max: 3.2, label: "over-discharge cut-off", unit: "V/cell",
+    protects: "the pack can be run flat",
+  },
+  over_charge: {
+    scale: "volt", min: 3.3, max: 3.9, label: "over-charge cut-off", unit: "V/cell",
+    protects: "cells can be driven above their ceiling",
+  },
+  discharge_recovery: {
+    scale: "volt", min: 1.6, max: 3.4, label: "discharge recovery", unit: "V/cell",
+    protects: "the pack may not come back after a low-voltage trip",
+  },
+  charge_recovery: {
+    scale: "volt", min: 3.0, max: 3.8, label: "charge recovery", unit: "V/cell",
+    protects: "charging may not resume after a high-voltage trip",
+  },
+  low_voltage_power_off_protection: {
+    scale: "volt", min: 1.4, max: 3.4, label: "low-voltage power-off", unit: "V/cell",
+    protects: "the pack may not shut down before the cells are damaged",
+  },
+  over_current: {
+    scale: "current", min: 1, max: 2_000, label: "over-current trip", unit: "A",
+    protects: "there is no current limit",
+  },
+  over_temperature: {
+    scale: "temp", min: 20, max: 100, label: "over-temperature trip", unit: "C",
+    protects: "there is no thermal cut-off",
+  },
+  series_count: {
+    scale: "none", min: 1, max: 192, label: "series count", unit: "cells",
+    protects: "the pack's own cell arithmetic is wrong",
+  },
+};
+
+/** Raw count to engineering units, for a band's scale. */
+export type SetpointScales = { volt: number; current: number; temp: number };
+
+export function setpointValue(band: SetpointBand, raw: number, scales: SetpointScales): number {
+  return band.scale === "none" ? raw : raw / scales[band.scale];
+}
+
+/** True when the raw count lands inside the band. */
+export function withinBand(key: ReportedKey, raw: number, scales: SetpointScales): boolean {
+  const band = SETPOINT_BANDS[key];
+  if (!band) return true;
+  const v = setpointValue(band, raw, scales);
+  return v >= band.min && v <= band.max;
+}
+
+/**
+ * Everything wrong with the limits a pack says it is running, in words.
+ *
+ * Covers two kinds of wrong. A value outside its band is not a setting
+ * anyone would choose, so either the scale is misunderstood or the BMS has
+ * lost its configuration. A pair the wrong way round is worse than either
+ * value alone: a recovery point below the cut-off it releases means the
+ * pack trips, recovers, trips again — contactor chatter under load, which
+ * wears the contacts out and can weld them.
+ */
+export type SetpointFault = {
+  /**
+   * Stable name for the kind of fault, so the same fault can be recognised
+   * across two sets of values. A write is refused for the faults it would
+   * introduce, not for ones the pack already has — otherwise a pack with a
+   * bad limit could never be corrected from here.
+   */
+  code: string;
+  message: string;
+};
+
+export function setpointFaults(seen: ReportedSetpoints, scales: SetpointScales): SetpointFault[] {
+  const out: SetpointFault[] = [];
+  const val = (k: ReportedKey): number | null => {
+    const raw = seen[k];
+    const band = SETPOINT_BANDS[k];
+    return raw === undefined || !band ? null : setpointValue(band, raw, scales);
+  };
+
+  for (const key of Object.keys(SETPOINT_BANDS) as ReportedKey[]) {
+    const band = SETPOINT_BANDS[key];
+    const raw = seen[key];
+    if (!band || raw === undefined) continue;
+    const v = setpointValue(band, raw, scales);
+    if (v < band.min || v > band.max) {
+      out.push({
+        code: `band:${key}`,
+        message:
+          `${band.label} reads ${fmt(v)} ${band.unit} (${raw} raw), outside the sane range of ` +
+          `${band.min}-${band.max} ${band.unit} — ${band.protects}`,
+      });
+    }
+  }
+
+  const od = val("over_discharge");
+  const dr = val("discharge_recovery");
+  if (od !== null && dr !== null && dr <= od) {
+    out.push({
+      code: "pair:discharge",
+      message:
+        `discharge recovery ${fmt(dr)} V/cell is not above the over-discharge cut-off ` +
+        `${fmt(od)} V/cell — the pack will trip and re-close repeatedly instead of staying off`,
+    });
+  }
+
+  const oc = val("over_charge");
+  const cr = val("charge_recovery");
+  if (oc !== null && cr !== null && cr >= oc) {
+    out.push({
+      code: "pair:charge",
+      message:
+        `charge recovery ${fmt(cr)} V/cell is not below the over-charge cut-off ` +
+        `${fmt(oc)} V/cell — charging will restart the moment it trips`,
+    });
+  }
+
+  return out;
+}
+
+function fmt(v: number): string {
+  return Number.isInteger(v) ? String(v) : v.toFixed(2);
+}

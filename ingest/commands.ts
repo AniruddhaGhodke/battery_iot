@@ -25,6 +25,7 @@ import type { MqttClient } from "mqtt";
 import {
   canFrames,
   type ConfigSettings,
+  FIELD_BY_KEY,
   isFinal,
   RESTART_GRACE_MS,
   type RequestStatus,
@@ -41,7 +42,20 @@ import {
   isVerifiable,
   REPORTED_FOR_FIELD,
   type ReportedSetpoints,
+  setpointFaults,
+  type SetpointScales,
 } from "../lib/bms-setpoints.ts";
+
+/**
+ * The scales the integrity check reads raw counts with. Taken from the
+ * field table rather than from configuration, so they are by construction
+ * the same scales the values were encoded with.
+ */
+const SETPOINT_SCALES: SetpointScales = {
+  volt: FIELD_BY_KEY.bms_over_discharge_v.canScale ?? 1,
+  current: FIELD_BY_KEY.bms_over_current_a.canScale ?? 1,
+  temp: FIELD_BY_KEY.bms_over_temperature_c.canScale ?? 1,
+};
 import {
   type ControlAction,
   type ControlValue,
@@ -117,6 +131,12 @@ export type CommandDeps = {
   expectSilence: (deviceId: string, untilMs: number) => void;
   /** The pack's last reading, for the control interlock. */
   latest: (deviceId: string) => LatestReading | null;
+  /**
+   * We are about to change this pack's BMS setpoints. The alert engine
+   * watches for limits changing underneath it, and this is what keeps our
+   * own writes from being reported as someone else editing the pack.
+   */
+  settingsWritten?: (deviceId: string) => void;
 };
 
 export class ConfigError extends Error {
@@ -191,6 +211,11 @@ export class ConfigManager {
   private deps: CommandDeps;
   /** Requests still waiting on the device, by id. */
   private open = new Map<number, ConfigRequest>();
+  /**
+   * The limits each pack last broadcast, so a write can be checked against
+   * what the pack would be running afterwards rather than in isolation.
+   */
+  private lastSetpoints = new Map<string, ReportedSetpoints>();
 
   readonly stats = { submitted: 0, sent: 0, applied: 0, rejected: 0, timedOut: 0, failed: 0 };
 
@@ -391,6 +416,43 @@ export class ConfigManager {
     console.warn(`[ota] #${req.id} ${req.deviceId} status not understood: ${JSON.stringify(doc).slice(0, 200)}`);
   }
 
+  /**
+   * Refuses a write that would leave the pack's protection inconsistent.
+   *
+   * Each field is range-checked on its own already. What that cannot catch
+   * is a combination: a discharge recovery below the cut-off it releases is
+   * two individually reasonable numbers that together make the pack trip,
+   * close, and trip again — contactor chatter under load, which wears the
+   * contacts out and can weld them shut.
+   *
+   * The check is against what the pack would be running afterwards: the
+   * values it currently broadcasts, with this write applied over them. Only
+   * faults this write would *introduce* are refused. A pack already running
+   * a bad limit must stay correctable from here, which it would not be if
+   * every write were refused for a fault that was there before.
+   */
+  private refuseInconsistent(deviceId: string, frames: { key: string; value: number }[]) {
+    if (!frames.length) return;
+    const current = this.lastSetpoints.get(deviceId);
+    if (!current) return; // nothing to compare against yet
+
+    const after: ReportedSetpoints = { ...current };
+    for (const f of frames) {
+      const reported = REPORTED_FOR_FIELD[f.key];
+      if (reported) after[reported] = f.value;
+    }
+
+    const had = new Set(setpointFaults(current, SETPOINT_SCALES).map((f) => f.code));
+    const introduced = setpointFaults(after, SETPOINT_SCALES).filter((f) => !had.has(f.code));
+    if (introduced.length) {
+      throw new ConfigError(
+        "these settings would leave the pack's protection inconsistent",
+        400,
+        introduced.map((f) => f.message),
+      );
+    }
+  }
+
   /** Validates, records and publishes. Throws ConfigError for a bad request. */
   async submit(deviceId: string, rawSettings: unknown, requestedBy: string): Promise<ConfigRequest> {
     const v = validateSettings(rawSettings);
@@ -399,6 +461,7 @@ export class ConfigManager {
     const target = this.address(deviceId);
     // The BMS writes, already converted to the counts the protocol carries.
     const frames = canFrames(v.settings);
+    this.refuseInconsistent(deviceId, frames);
 
     const now = Date.now();
     const rows = await this.sql<{ id: string }[]>`
@@ -433,6 +496,9 @@ export class ConfigManager {
     };
     this.open.set(id, req);
     this.stats.submitted++;
+    // Say so before publishing, not after: the pack can broadcast the new
+    // value before our own acknowledgement comes back.
+    if (frames.length) this.deps.settingsWritten?.(deviceId);
 
     const topic = topicFor(this.opts.setTopic, target.slug);
     // target_uid is what makes a shared topic safe: every board checks it and
@@ -593,6 +659,9 @@ export class ConfigManager {
    * is publishing again, but is not running what we sent.
    */
   onTelemetry(deviceId: string, firmwareVersion?: string | null, setpoints?: ReportedSetpoints | null) {
+    // Kept for the consistency check on the next write, whether or not
+    // anything is outstanding for this pack.
+    if (setpoints) this.lastSetpoints.set(deviceId, setpoints);
     for (const r of this.open.values()) {
       if (r.deviceId !== deviceId) continue;
       if (r.status === "verifying") {

@@ -291,6 +291,7 @@ client.on("error", (err) => {
 configs = new ConfigManager(sql, client, config.remoteConfig, {
   resolve: (deviceId) => packs.resolve(deviceId),
   expectSilence: (deviceId, until) => notifier.expectSilence(deviceId, until),
+  settingsWritten: (deviceId) => notifier.noteOwnWrite(deviceId),
   latest: (deviceId) => {
     const r = lastReading.get(deviceId);
     return r ? { currentA: r.currentA, ageMs: Date.now() - r.at } : null;

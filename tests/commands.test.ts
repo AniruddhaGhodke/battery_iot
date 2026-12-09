@@ -15,6 +15,7 @@ import {
   CONFIG_FIELDS,
   fieldError,
   FIELD_BY_KEY,
+  isFinal,
   sendableFields,
   staleAfterMs,
   validateSettings,
@@ -85,6 +86,7 @@ function fakeClient(published: Published[], fail?: string) {
 function manager(over: Partial<{ slug: string | null; fail: string }> = {}) {
   const published: Published[] = [];
   const silences: { pack: string; until: number }[] = [];
+  const writes: string[] = [];
   const { sql, log } = fakeSql();
   const m = new ConfigManager(sql, fakeClient(published, over.fail), OPTS, {
     resolve: (deviceId) =>
@@ -93,8 +95,9 @@ function manager(over: Partial<{ slug: string | null; fail: string }> = {}) {
         : null,
     expectSilence: (pack, until) => silences.push({ pack, until }),
     latest: () => ({ currentA: 0, ageMs: 1000 }),
+    settingsWritten: (pack) => writes.push(pack),
   });
-  return { m, published, silences, log };
+  return { m, published, silences, log, writes };
 }
 
 const settled = () => new Promise((r) => setImmediate(r));
@@ -949,5 +952,94 @@ describe("writing a setpoint to the BMS", () => {
     m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
     await settled();
     assert.equal(req.status, "applied");
+  });
+});
+
+describe("setpoint consistency", () => {
+  /** Tells the manager what the pack is currently broadcasting. */
+  function reporting(m: ConfigManager, seen: Record<string, number>) {
+    m.onTelemetry("P1", null, seen);
+  }
+
+  const sane = {
+    over_discharge: 250,
+    discharge_recovery: 280,
+    over_charge: 365,
+    charge_recovery: 340,
+    over_current: 1000,
+    over_temperature: 550,
+  };
+
+  it("refuses a recovery point that would make the pack chatter", async () => {
+    const { m } = manager();
+    reporting(m, sane);
+    // 2.40 V recovery against a 2.50 V cut-off: it would re-close straight
+    // back into the condition that tripped it.
+    await assert.rejects(
+      () => m.submit("P1", { bms_discharge_recovery_v: 2.4 }, "ameya"),
+      (e: ConfigError) => {
+        assert.match(e.details.join(" "), /not above the over-discharge cut-off/);
+        return true;
+      },
+    );
+  });
+
+  it("checks the write against what the pack would be running, not the write alone", async () => {
+    const { m } = manager();
+    reporting(m, sane);
+    // Raising the cut-off above the recovery the pack already has is the
+    // same fault approached from the other side.
+    await assert.rejects(
+      () => m.submit("P1", { bms_over_discharge_v: 2.9 }, "ameya"),
+      (e: ConfigError) => /chatter|not above/.test(e.details.join(" ")),
+    );
+  });
+
+  it("allows the pair when both move together", async () => {
+    const { m, published } = manager();
+    reporting(m, sane);
+    const req = await m.submit(
+      "P1",
+      { bms_over_discharge_v: 2.9, bms_discharge_recovery_v: 3.1 },
+      "ameya",
+    );
+    assert.ok(!isFinal(req.status), "the request should have gone out");
+    assert.deepEqual(
+      JSON.parse(published[0].payload).bms_can,
+      [
+        { cmd: 0x01, value: 290 },
+        { cmd: 0x0b, value: 310 },
+      ],
+      "both halves of the pair should be in the one message",
+    );
+  });
+
+  it("still lets a pack with an existing bad limit be corrected", async () => {
+    const { m } = manager();
+    // No over-current limit at all: the pack is already unsafe. A write
+    // that does not make it worse must still go through, or the dashboard
+    // could never fix it.
+    reporting(m, { ...sane, over_current: 0 });
+    const req = await m.submit("P1", { bms_over_temperature_c: 50 }, "ameya");
+    assert.ok(!isFinal(req.status));
+  });
+
+  it("says nothing when the pack has not broadcast its limits yet", async () => {
+    const { m } = manager();
+    const req = await m.submit("P1", { bms_discharge_recovery_v: 2.4 }, "ameya");
+    assert.ok(!isFinal(req.status));
+  });
+
+  it("tells the alert engine about our own write before publishing", async () => {
+    const { m, writes } = manager();
+    reporting(m, sane);
+    await m.submit("P1", { bms_over_temperature_c: 50 }, "ameya");
+    assert.deepEqual(writes, ["P1"]);
+  });
+
+  it("says nothing to the alert engine about a gateway-only change", async () => {
+    const { m, writes } = manager();
+    await m.submit("P1", { telemetry_interval_ms: 30_000 }, "ameya");
+    assert.deepEqual(writes, []);
   });
 });

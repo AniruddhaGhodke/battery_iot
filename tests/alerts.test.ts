@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AlertEngine, type AlertOptions, duration, type SystemHealth } from "../ingest/alerts.ts";
+import { AlertEngine, type AlertEvent, type AlertOptions, duration, type SystemHealth } from "../ingest/alerts.ts";
 import { Notifier, toMessages } from "../ingest/notifier.ts";
 import { cleanParam, normalizeNumber, templateBody, WhatsAppError, WhatsAppSender } from "../ingest/whatsapp.ts";
 import { parseReading } from "../lib/telemetry.ts";
@@ -13,6 +13,12 @@ const OPTS: AlertOptions = {
   alarmDebounceMs: 10 * S,
   cellDebounceMs: 120 * S,
   channelDebounceMs: 30 * S,
+  channelStuckMs: 30 * MIN,
+  channelFlapTrips: 3,
+  channelFlapWindowMs: 60 * MIN,
+  setpointWriteGraceMs: 15 * MIN,
+  setpointChangeHoldMs: 30 * MIN,
+  setpointDebounceMs: 60 * S,
   tempDebounceMs: 30 * S,
   tempMarginC: 5,
   tempFallbackC: 45,
@@ -40,6 +46,9 @@ const OPTS: AlertOptions = {
 };
 const OK: SystemHealth = { mqttConnected: true, mqttError: null, dbError: null, buffered: 0 };
 
+/** Events other than the setpoint-integrity ones, which have their own tests. */
+const notSetpoint = (ev: AlertEvent[]) => ev.filter((x) => !x.condition.startsWith("setpoint:"));
+
 type Opts = {
   alarms?: Record<string, boolean>;
   temps?: number[];
@@ -51,6 +60,8 @@ type Opts = {
   pack?: string;
   channelClosed?: boolean;
   current?: number;
+  /** Any reported setpoint, raw, for the integrity checks. */
+  setpoints?: Record<string, number>;
 };
 function reading(at: number, o: Opts = {}) {
   return parseReading(
@@ -60,12 +71,16 @@ function reading(at: number, o: Opts = {}) {
       replay: o.replay,
       bms_status: o.channelClosed === undefined ? undefined : { channel_closed: o.channelClosed },
       bms_setpoints_raw:
-        o.tripRaw === undefined && o.currentTripRaw === undefined && o.dischargeCutRaw === undefined
+        o.tripRaw === undefined &&
+        o.currentTripRaw === undefined &&
+        o.dischargeCutRaw === undefined &&
+        o.setpoints === undefined
           ? undefined
           : {
               over_temperature: o.tripRaw,
               over_current: o.currentTripRaw,
               over_discharge: o.dischargeCutRaw,
+              ...o.setpoints,
             },
       telemetry: {
         total_voltage_v: 13.2,
@@ -519,7 +534,9 @@ describe("temperature", () => {
     // and a 3.5 C threshold would alert constantly while a misread of the
     // other kind would never alert at all.
     const e = new AlertEngine(OPTS, T0);
-    assert.deepEqual(run(e, T0, T0 + 2 * MIN, { temps: [30], tripRaw: 35 }), []);
+    // setpoint:unsafe fires too, and has its own test below; this one is
+    // about the threshold falling back rather than following a bad number.
+    assert.deepEqual(notSetpoint(run(e, T0, T0 + 2 * MIN, { temps: [30], tripRaw: 35 })), []);
     const ev = run(e, T0 + 2 * MIN, T0 + 4 * MIN, { temps: [46], tripRaw: 35 });
     const high = ev.find((x) => x.condition === "temp:high");
     assert.ok(high);
@@ -629,7 +646,7 @@ describe("current", () => {
     // Raw 125 at a scale of 10 is 12.5 A, which would alert on normal
     // load; raw 12500 would be 1,250 A and never alert. Neither is used.
     const e = new AlertEngine({ ...OPTS, currentFallbackA: 0 }, T0);
-    assert.deepEqual(run(e, T0, T0 + 5 * MIN, { current: -20, currentTripRaw: 30_000 }), []);
+    assert.deepEqual(notSetpoint(run(e, T0, T0 + 5 * MIN, { current: -20, currentTripRaw: 30_000 })), []);
   });
 });
 
@@ -668,5 +685,141 @@ describe("over-discharge", () => {
     const e = new AlertEngine(OPTS, T0);
     const ev = run(e, T0, T0 + 3 * MIN, { cells: [3.3, 0.123, 3.3] });
     assert.deepEqual(ev.map((x) => x.condition), ["cell:silent"]);
+  });
+});
+
+describe("channel integrity", () => {
+  const openIdle = { channelClosed: false, current: 0 };
+  const closed = { channelClosed: true, current: -20 };
+
+  it("calls the channel stuck once it has been open far longer than a trip would last", () => {
+    const e = new AlertEngine(OPTS, T0);
+    const early = run(e, T0, T0 + 20 * MIN, openIdle);
+    assert.ok(early.some((x) => x.condition === "channel:open" && x.kind === "raised"));
+    assert.equal(early.filter((x) => x.condition === "channel:stuck").length, 0);
+
+    const later = run(e, T0 + 20 * MIN, T0 + 35 * MIN, openIdle);
+    const stuck = later.find((x) => x.condition === "channel:stuck" && x.kind === "raised");
+    assert.ok(stuck, "stuck not raised after 30 minutes open");
+    assert.match(stuck.detail, /has not recovered on its own/);
+  });
+
+  it("does not call it stuck when it recovers by itself", () => {
+    const e = new AlertEngine(OPTS, T0);
+    run(e, T0, T0 + 10 * MIN, openIdle);
+    const back = run(e, T0 + 10 * MIN, T0 + 45 * MIN, closed);
+    assert.equal(back.filter((x) => x.condition === "channel:stuck").length, 0);
+    assert.ok(back.some((x) => x.condition === "channel:open" && x.kind === "cleared"));
+  });
+
+  it("raises flapping only once the trips repeat", () => {
+    const e = new AlertEngine(OPTS, T0);
+    let t = T0;
+    /** One trip and recovery; returns the events from the recovery. */
+    const trip = () => {
+      run(e, t, t + 2 * MIN, openIdle);
+      t += 2 * MIN;
+      const ev = run(e, t, t + 2 * MIN, closed);
+      t += 2 * MIN;
+      return ev;
+    };
+
+    const first = trip();
+    const second = trip();
+    assert.deepEqual(
+      [...first, ...second].filter((x) => x.condition === "channel:flap"),
+      [],
+      "two trips in an hour is not flapping",
+    );
+
+    const third = trip();
+    const flap = third.find((x) => x.condition === "channel:flap" && x.kind === "raised");
+    assert.ok(flap, "three re-closes in an hour should raise flapping");
+    assert.match(flap.detail, /re-closed 3 times/);
+  });
+
+  it("reads current through an open channel as welded, once the bit is known good", () => {
+    const e = new AlertEngine(OPTS, T0);
+    // First prove the bit reads the right way round: open, nothing flowing.
+    run(e, T0, T0 + 2 * MIN, openIdle);
+    const ev = run(e, T0 + 2 * MIN, T0 + 4 * MIN, { channelClosed: false, current: -40 });
+    const welded = ev.find((x) => x.condition === "channel:welded" && x.kind === "raised");
+    assert.ok(welded, "welded not raised");
+    assert.match(welded.detail, /40\.0 A is flowing through a channel the BMS reports as open/);
+  });
+
+  it("stays quiet when the bit may simply be inverted", () => {
+    // Never seen open-and-idle, so open-with-current proves nothing: it is
+    // as likely to be a pack whose bit means the opposite.
+    const e = new AlertEngine(OPTS, T0);
+    const ev = run(e, T0, T0 + 5 * MIN, { channelClosed: false, current: -40 });
+    assert.deepEqual(ev.filter((x) => x.condition.startsWith("channel:")), []);
+  });
+});
+
+describe("setpoint integrity", () => {
+  // A plausible, self-consistent set to vary one field at a time against.
+  const sane = {
+    over_discharge: 250,
+    discharge_recovery: 280,
+    over_charge: 365,
+    charge_recovery: 340,
+    over_current: 1000,
+    over_temperature: 550,
+    series_count: 16,
+  };
+
+  it("says nothing about limits that are all sane", () => {
+    const e = new AlertEngine(OPTS, T0);
+    assert.deepEqual(run(e, T0, T0 + 5 * MIN, { setpoints: sane }), []);
+  });
+
+  it("raises when a protection limit is not a usable number", () => {
+    const e = new AlertEngine(OPTS, T0);
+    const ev = run(e, T0, T0 + 3 * MIN, { setpoints: { ...sane, over_current: 0 } });
+    const bad = ev.find((x) => x.condition === "setpoint:unsafe" && x.kind === "raised");
+    assert.ok(bad);
+    assert.match(bad.detail, /over-current trip reads 0 A/);
+    assert.match(bad.detail, /there is no current limit/);
+  });
+
+  it("catches a recovery point that would make the pack chatter", () => {
+    const e = new AlertEngine(OPTS, T0);
+    // Recovery below the cut-off it releases: trip, recover, trip again.
+    const ev = run(e, T0, T0 + 3 * MIN, { setpoints: { ...sane, discharge_recovery: 240 } });
+    const bad = ev.find((x) => x.condition === "setpoint:unsafe" && x.kind === "raised");
+    assert.ok(bad);
+    assert.match(bad.detail, /not above the over-discharge cut-off/);
+  });
+
+  it("raises when the limits change and the change did not come from here", () => {
+    const e = new AlertEngine(OPTS, T0);
+    run(e, T0, T0 + 3 * MIN, { setpoints: sane });
+    const ev = run(e, T0 + 3 * MIN, T0 + 6 * MIN, { setpoints: { ...sane, over_temperature: 650 } });
+    const changed = ev.find((x) => x.condition === "setpoint:changed" && x.kind === "raised");
+    assert.ok(changed, "an unexplained change should be raised");
+    assert.match(changed.detail, /over_temperature 550 -> 650/);
+    assert.match(changed.detail, /did not come from here/);
+  });
+
+  it("says nothing when the change is one we just made", () => {
+    const e = new AlertEngine(OPTS, T0);
+    run(e, T0, T0 + 3 * MIN, { setpoints: sane });
+    e.noteOwnWrite("P1", T0 + 3 * MIN);
+    const ev = run(e, T0 + 3 * MIN, T0 + 6 * MIN, { setpoints: { ...sane, over_temperature: 650 } });
+    assert.deepEqual(ev.filter((x) => x.condition === "setpoint:changed"), []);
+  });
+
+  it("treats the first reading as a baseline, not as a change", () => {
+    const e = new AlertEngine(OPTS, T0);
+    const ev = run(e, T0, T0 + 3 * MIN, { setpoints: sane });
+    assert.deepEqual(ev.filter((x) => x.condition === "setpoint:changed"), []);
+  });
+
+  it("ignores the relay state, which changes whenever the relays do", () => {
+    const e = new AlertEngine(OPTS, T0);
+    run(e, T0, T0 + 3 * MIN, { setpoints: { ...sane, mos_status: 3 } });
+    const ev = run(e, T0 + 3 * MIN, T0 + 6 * MIN, { setpoints: { ...sane, mos_status: 0 } });
+    assert.deepEqual(ev.filter((x) => x.condition === "setpoint:changed"), []);
   });
 });

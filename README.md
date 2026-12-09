@@ -164,6 +164,11 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `ALERT_MUTE_PACKS` | empty | `device_id`s that never alert |
 | `ALERT_OFFLINE_MIN` | 10 | No reading this long = pack offline |
 | `ALERT_CHANNEL_DEBOUNCE_S` | 30 | How long the channel must read open before alerting. Short, because a protection trip can close itself again once the pack cools |
+| `ALERT_CHANNEL_STUCK_MIN` | 30 | Open this long is no longer a trip that will clear itself |
+| `ALERT_CHANNEL_FLAP_TRIPS` / `ALERT_CHANNEL_FLAP_WINDOW_MIN` | 3 / 60 | Re-closes in a window above which the pack is judged to be closing into a fault |
+| `ALERT_SETPOINT_DEBOUNCE_S` | 60 | A limit must read wrong this long: one garbled broadcast is not a configuration change |
+| `ALERT_SETPOINT_CHANGE_HOLD_MIN` | 30 | How long an unexplained setpoint change stays raised |
+| `ALERT_SETPOINT_WRITE_GRACE_MIN` | 15 | A change this soon after a write of ours is ours |
 | `ALERT_TEMP_DEBOUNCE_S` | 30 | Temperature checks are short: a thermal event is not noise |
 | `ALERT_TEMP_MARGIN_C` | 5 | How far below the pack's own trip point to warn |
 | `ALERT_TEMP_FALLBACK_C` | 45 | Used when the pack reports no trip point |
@@ -225,6 +230,11 @@ Ingest sends a WhatsApp message to everyone in `ALERT_RECIPIENTS` when:
 | Cell not reporting | a channel reads outside `CELL_SILENT_MV`–`CELL_IMPLAUSIBLE_MV` (2.00–4.00 V) for 2 min — an open sense tap, or a dead cell | gone for 2 min |
 | High cell imbalance | spread ≥ `ALERT_SPREAD_MV` (100 mV) for 2 min | below `ALERT_SPREAD_CLEAR_MV`, default 80 % of that, for 2 min |
 | Channel open (relays off) | the BMS reports its channel open for `ALERT_CHANNEL_DEBOUNCE_S` (30 s) | it reports the channel closed again |
+| Channel still open — not recovering | the channel has been open continuously for `ALERT_CHANNEL_STUCK_MIN` (30 min) | it closes |
+| Channel tripping repeatedly | it has re-closed `ALERT_CHANNEL_FLAP_TRIPS` (3) times inside `ALERT_CHANNEL_FLAP_WINDOW_MIN` (60 min) | the trips stop for a window |
+| Current flowing through an open channel | more than 1 A while the BMS reports the channel open, on a pack already seen open and idle | the two agree again |
+| BMS protection limit not usable | a limit the pack broadcasts is outside its sane band, or a recovery point sits the wrong side of the cut-off it releases, for `ALERT_SETPOINT_DEBOUNCE_S` (60 s) | the limits make sense again |
+| BMS limits changed outside the dashboard | the pack's broadcast limits change with no write of ours in the last `ALERT_SETPOINT_WRITE_GRACE_MIN` (15 min) | after `ALERT_SETPOINT_CHANGE_HOLD_MIN` (30 min) |
 | Temperature near the trip point | any sensor within `ALERT_TEMP_MARGIN_C` (5 °C) of the pack's own over-temperature setpoint, for 30 s | back below it |
 | Temperature climbing fast | any sensor up `ALERT_TEMP_RISE_C` (5 °C) inside `ALERT_TEMP_RISE_WINDOW_S` (60 s), raised on sight | the climb stops |
 | Current near the trip point | charge or discharge within `ALERT_CURRENT_MARGIN_PCT` (10 %) of the pack's own over-current setpoint, for 10 s. Off until a pack reports one, unless `ALERT_CURRENT_FALLBACK_A` is set | back below it |
@@ -244,6 +254,70 @@ not, is in `alert_log`:
 ```sql
 select ts, pack, condition, kind, sent, error from alert_log order by ts desc limit 20;
 ```
+
+### Guarding against the BMS itself
+
+Most of the alerts above watch the battery. These watch the thing that is
+supposed to be protecting it, because a BMS that has stopped protecting
+correctly looks, from the outside, exactly like one that has nothing to do.
+
+**A channel that never comes back.** The BMS re-closes its own channel on
+its recovery setpoints (`0x0A`, `0x0B`) within seconds to minutes of a trip.
+That is where auto-reclose belongs — in the device that measures the cells,
+not in a server working from telemetry that is a few seconds old. What the
+server adds is the case the BMS cannot report: a channel that has been open
+for half an hour is not recovering on its own, and a pack that trips at 02:00
+and is still off at 09:00 looks identical to one that recovered unless
+something says otherwise.
+
+**A channel that keeps coming back.** Repeated trip-and-reclose is not
+recovery, it is the pack closing into a fault that has not gone away. Each
+close is a fresh inrush, and that is how contacts weld. Three in an hour is
+reported as a fault rather than as three recoveries.
+
+**Current through an open channel.** The pack reporting its channel open
+while 40 A flows means either the contacts are not opening or the state is
+being read wrongly. These were indistinguishable before: a pack whose channel
+bit is inverted looks the same. They are told apart by evidence — once a pack
+has been seen reporting an open channel with nothing flowing, its bit is
+known to read the right way round, and current through an "open" channel is
+the contacts. Until then nothing is raised, because a wrong-way alert on
+every healthy pack is worse than no alert.
+
+**Protection limits that are not usable.** `SETPOINT_BANDS` in
+`lib/bms-setpoints.ts` holds the range each limit can sanely take on an LFP
+pack. The bands are wide on purpose — the question is "could someone have
+meant this", not "is this the right value for this pack". A limit outside its
+band means the protection it stands for is absent, whatever the BMS display
+says. The same table already decides whether a reported setpoint is
+trustworthy enough to derive an alert threshold from, so there is one
+definition rather than two drifting apart.
+
+Pairs are checked as well as values. A discharge recovery below the cut-off
+it releases is two individually reasonable numbers that together make the
+pack trip, close and trip again.
+
+**Limits changing underneath us.** The pack broadcasts its configuration with
+every reading. If it changes and no write of ours could account for it,
+someone has edited the pack on the BMS app or the BMS has lost its settings —
+either way the protection is no longer what was agreed. Our own writes are
+excluded by `settingsWritten`, which ingest calls before publishing.
+
+The same check runs **before** a write, not only after: a setpoint change is
+refused if it would introduce one of these faults, judged against what the
+pack would be running afterwards rather than against the write alone. Only
+faults the write would introduce are refused — a pack already running a bad
+limit has to stay correctable from here.
+
+Two things are deliberately not built. There is no server-side auto-reclose:
+the BMS owns that, our view is seconds stale, and the most common reason an
+alert clears after a trip is the trip itself — current goes to zero the
+moment the contactor opens, while the short that caused it is still there.
+And there is no damaged-relay alert yet: the protocol says byte 8 of group 81
+carries the charge and discharge MOS states, but not which bit is which or
+which way round they read. Ingest logs every change to `mos_status` with the
+channel state and current beside it, so two trips are enough to settle the
+encoding from observation rather than assumption.
 
 ### Cause analysis
 

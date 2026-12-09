@@ -103,6 +103,12 @@ export const config = {
     alarmDebounceMs: int(process.env.ALERT_DEBOUNCE_S, 10) * 1000,
     cellDebounceMs: int(process.env.ALERT_CELL_DEBOUNCE_S, 120) * 1000,
     channelDebounceMs: int(process.env.ALERT_CHANNEL_DEBOUNCE_S, 30) * 1000,
+    channelStuckMs: int(process.env.ALERT_CHANNEL_STUCK_MIN, 30) * 60_000,
+    channelFlapTrips: int(process.env.ALERT_CHANNEL_FLAP_TRIPS, 3),
+    channelFlapWindowMs: int(process.env.ALERT_CHANNEL_FLAP_WINDOW_MIN, 60) * 60_000,
+    setpointWriteGraceMs: int(process.env.ALERT_SETPOINT_WRITE_GRACE_MIN, 15) * 60_000,
+    setpointChangeHoldMs: int(process.env.ALERT_SETPOINT_CHANGE_HOLD_MIN, 30) * 60_000,
+    setpointDebounceMs: int(process.env.ALERT_SETPOINT_DEBOUNCE_S, 60) * 1000,
     // Temperature. The trip point comes from the pack itself where it
     // reports one; these are the margin, the fallback and the hard cap.
     tempDebounceMs: int(process.env.ALERT_TEMP_DEBOUNCE_S, 30) * 1000,
