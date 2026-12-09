@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { StatusChip, when } from "@/components/StatusChip";
 import { REPORTED_FOR_FIELD, type ReportedKey } from "@/lib/bms-setpoints";
 import type { ConfigRequestRow, ConfigurablePack, ControlRequested } from "@/lib/config-data";
-import { CONTROL_ACTIONS, CONTROL_MAX_CURRENT_A } from "@/lib/pack-control";
+import { CONTROL_ACTIONS, CONTROL_MAX_CURRENT_A, type ControlValue } from "@/lib/pack-control";
 import {
   CONFIG_FIELDS,
   type ConfigKey,
@@ -170,8 +170,10 @@ export function Settings({ initial }: { initial: Payload }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string[] | null>(null);
   const [watching, setWatching] = useState<number | null>(null);
-  // Which control action the user has confirmed. Nothing switches without it.
-  const [confirm] = useState<string | null>(null);
+  // Which control action is armed, and in which direction. Nothing switches
+  // on one click: the first arms, the second sends. Armed state is dropped
+  // on any other interaction, so a stray click cannot land on a live button.
+  const [confirm, setConfirm] = useState<{ action: string; value: ControlValue } | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const pack = data.packs.find((p) => p.deviceId === device) ?? null;
@@ -256,6 +258,34 @@ export function Settings({ initial }: { initial: Payload }) {
       setError([(e as Error).message]);
     } finally {
       setBusy(false);
+    }
+  }
+
+  /**
+   * Switches the channel. The interlock, the expiry and the stale-telemetry
+   * refusal all live on the server — this only arms, sends and reports.
+   */
+  async function sendControl(action: string, value: ControlValue) {
+    setError([]);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/control", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ device_id: device, action, value }),
+      });
+      const body = (await res.json()) as { id?: number; error?: string; details?: string[] };
+      if (!res.ok) {
+        setError([body.error ?? `request failed (${res.status})`, ...(body.details ?? [])]);
+      } else {
+        setWatching(body.id ?? null);
+      }
+      await refresh();
+    } catch (e) {
+      setError([(e as Error).message]);
+    } finally {
+      setBusy(false);
+      setConfirm(null);
     }
   }
 
@@ -419,24 +449,42 @@ export function Settings({ initial }: { initial: Payload }) {
             </div>
             <p className="mt-1 text-xs text-ink-2">{c.help}</p>
 
-            <div className="mt-2 flex items-center gap-2">
-              <button
-                type="button"
-                disabled
-                className="rounded-lg border border-line bg-white px-3 py-1.5 text-sm text-ink-3 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Close channel (on)
-              </button>
-              <button
-                type="button"
-                disabled
-                className="rounded-lg border border-crit/40 bg-white px-3 py-1.5 text-sm text-crit disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Open channel (off)
-              </button>
-              {confirm !== c.action ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {(["on", "off"] as ControlValue[]).map((value) => {
+                const armed = confirm?.action === c.action && confirm.value === value;
+                const label = value === "on" ? "Close channel (on)" : "Open channel (off)";
+                const danger = value === "off";
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    disabled={c.pending || busy || !addressable}
+                    onClick={() =>
+                      armed ? void sendControl(c.action, value) : setConfirm({ action: c.action, value })
+                    }
+                    className={`rounded-lg border px-3 py-1.5 text-sm disabled:cursor-not-allowed disabled:opacity-50 ${
+                      armed
+                        ? "border-crit bg-crit text-white"
+                        : danger
+                          ? "border-crit/40 bg-white text-crit"
+                          : "border-line bg-white text-ink"
+                    }`}
+                  >
+                    {armed ? `Confirm: ${label}` : label}
+                  </button>
+                );
+              })}
+              {confirm?.action === c.action ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirm(null)}
+                  className="rounded-lg border border-line bg-white px-3 py-1.5 text-sm text-ink-2"
+                >
+                  Cancel
+                </button>
+              ) : (
                 <span className="text-xs text-ink-3">Confirmation is required before either acts.</span>
-              ) : null}
+              )}
             </div>
           </div>
         ))}

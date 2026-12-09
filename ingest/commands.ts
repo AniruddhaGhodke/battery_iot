@@ -79,6 +79,15 @@ export type ConfigRequest = {
    * touches the gateway.
    */
   expect: { key: string; reported: string; value: number }[];
+  /**
+   * Control only: the channel state this request is waiting to see. The BMS
+   * does not answer a 0x07 any more than it answers a setpoint write, and
+   * it will ignore a close while a protection is still latched — which is
+   * exactly when someone is most likely to press the button. So the switch
+   * is proven by the pack reporting the state, not by the gateway saying
+   * it put the frame on the bus.
+   */
+  expectChannel: boolean | null;
   /** The last setpoints the pack broadcast while we were verifying. */
   lastReported?: ReportedSetpoints;
   status: RequestStatus;
@@ -121,6 +130,11 @@ export type CommandOptions = {
    * cover a slow cycle plus the telemetry interval.
    */
   verifyTimeoutMs: number;
+  /**
+   * The channel state is in every reading, so this is short: a button the
+   * user is watching should not sit "waiting" for two minutes.
+   */
+  controlVerifyTimeoutMs: number;
 };
 
 /** What the manager needs from the rest of ingest. */
@@ -319,6 +333,7 @@ export class ConfigManager {
       packId: target.packId,
       kind: "ota",
       settings: {},
+      expectChannel: null,
       expect: [],
       firmware: { id: image.id, version: image.version, sha256: image.sha256 },
       status: "pending",
@@ -486,6 +501,7 @@ export class ConfigManager {
       expect: frames
         .filter((f) => isVerifiable(f.key))
         .map((f) => ({ key: f.key, reported: REPORTED_FOR_FIELD[f.key], value: f.value })),
+      expectChannel: null,
       status: "pending",
       restarts: v.restarts,
       requestedAt: now,
@@ -567,6 +583,7 @@ export class ConfigManager {
       settings: {},
       firmware: null,
       expect: [],
+      expectChannel: v.value === "on",
       status: "pending",
       restarts: false,
       requestedAt: now,
@@ -633,6 +650,20 @@ export class ConfigManager {
         ["pending", "sent"],
       );
       console.log(`[config] #${req.id} ${req.deviceId} acknowledged, waiting for it to come back`);
+    } else if (req.expectChannel !== null) {
+      // The gateway has put 0x07 on the bus. Whether the BMS acted on it is
+      // another question: it will not close the channel while a protection
+      // is still latched, and it says nothing when it declines.
+      req.status = "verifying";
+      req.ackedAt = Date.now();
+      void this.persist(
+        req.id,
+        { status: "verifying", acked_at: new Date(req.ackedAt), ack: this.sql.json(doc as never) },
+        ["pending", "sent"],
+      );
+      console.log(
+        `[control] #${req.id} ${req.deviceId} sent, waiting for the pack to report the channel ${req.expectChannel ? "closed" : "open"}`,
+      );
     } else if (req.expect.length) {
       // The gateway has put the frames on CAN. The BMS does not answer a
       // write, so nothing is proven yet: wait for it to broadcast the
@@ -658,12 +689,24 @@ export class ConfigManager {
    * version it reports decides the outcome — a board that rolled itself back
    * is publishing again, but is not running what we sent.
    */
-  onTelemetry(deviceId: string, firmwareVersion?: string | null, setpoints?: ReportedSetpoints | null) {
+  onTelemetry(
+    deviceId: string,
+    firmwareVersion?: string | null,
+    setpoints?: ReportedSetpoints | null,
+    channelClosed?: boolean | null,
+  ) {
     // Kept for the consistency check on the next write, whether or not
     // anything is outstanding for this pack.
     if (setpoints) this.lastSetpoints.set(deviceId, setpoints);
     for (const r of this.open.values()) {
       if (r.deviceId !== deviceId) continue;
+      if (r.status === "verifying" && r.expectChannel !== null) {
+        if (channelClosed === undefined || channelClosed === null) continue;
+        if (channelClosed === r.expectChannel) {
+          void this.finish(r.id, "applied", null, r.ack);
+        }
+        continue;
+      }
       if (r.status === "verifying") {
         if (!setpoints) continue; // nothing to check against yet
         r.lastReported = setpoints;
@@ -730,6 +773,17 @@ export class ConfigManager {
             ota
               ? "the device never acknowledged the update. It was either not listening, or it refused the command without reporting why — check its console"
               : "no acknowledgement from the device",
+          );
+        }
+      } else if (r.status === "verifying" && r.expectChannel !== null) {
+        if (r.ackedAt !== null && now - r.ackedAt >= this.opts.controlVerifyTimeoutMs) {
+          void this.finish(
+            r.id,
+            "rejected",
+            r.expectChannel
+              ? "the gateway sent the command, but the pack still reports its channel open. The BMS will not close it while a protection is latched — check the alerts for what is still raised"
+              : "the gateway sent the command, but the pack still reports its channel closed",
+            r.ack,
           );
         }
       } else if (r.status === "verifying") {

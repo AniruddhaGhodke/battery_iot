@@ -33,7 +33,11 @@ export type ControlSpec = {
   /** Raw values the firmware writes. 0x07 uses 1 for on and 2 for off. */
   onValue: number;
   offValue: number;
-  /** Firmware does not forward this yet, so it cannot be sent. */
+  /**
+   * True while the gateway firmware does not forward the command. Nothing
+   * is pending now; the flag stays for the next action added ahead of its
+   * firmware.
+   */
   pending: boolean;
 };
 
@@ -46,7 +50,7 @@ export const CONTROL_ACTIONS: ControlSpec[] = [
     canCommand: "0x07",
     onValue: 1,
     offValue: 2,
-    pending: true,
+    pending: false,
   },
 ];
 

@@ -80,6 +80,7 @@ export const config = {
     // After "installed" the board reboots, reconnects and re-syncs its clock.
     otaRestartGraceMs: int(process.env.OTA_RESTART_GRACE_MIN, 5) * 60_000,
     verifyTimeoutMs: int(process.env.CONFIG_VERIFY_TIMEOUT_S, 120) * 1000,
+    controlVerifyTimeoutMs: int(process.env.CONTROL_VERIFY_TIMEOUT_S, 30) * 1000,
   },
 
   statusPort: int(process.env.STATUS_PORT, 3101),

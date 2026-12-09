@@ -8,7 +8,12 @@ import {
   subscriptionFor,
   topicFor,
 } from "../ingest/commands.ts";
-import { CONTROL_ACTIONS, interlockError, validateControl } from "../lib/pack-control.ts";
+import {
+  CONTROL_ACTIONS,
+  CONTROL_BY_ACTION,
+  interlockError,
+  validateControl,
+} from "../lib/pack-control.ts";
 import {
   canEncode,
   canFrames,
@@ -36,6 +41,7 @@ const OPTS = {
   otaDownloadTimeoutMs: 900_000,
   otaRestartGraceMs: 300_000,
   verifyTimeoutMs: 120_000,
+  controlVerifyTimeoutMs: 30_000,
 };
 
 const IMAGE = {
@@ -83,7 +89,7 @@ function fakeClient(published: Published[], fail?: string) {
   } as unknown as MqttClient;
 }
 
-function manager(over: Partial<{ slug: string | null; fail: string }> = {}) {
+function manager(over: Partial<{ slug: string | null; fail: string; currentA: number }> = {}) {
   const published: Published[] = [];
   const silences: { pack: string; until: number }[] = [];
   const writes: string[] = [];
@@ -94,7 +100,7 @@ function manager(over: Partial<{ slug: string | null; fail: string }> = {}) {
         ? { packId: 7, slug: over.slug === undefined ? "pack1" : over.slug, uid: "AABBCCDDEEFF" }
         : null,
     expectSilence: (pack, until) => silences.push({ pack, until }),
-    latest: () => ({ currentA: 0, ageMs: 1000 }),
+    latest: () => ({ currentA: over.currentA ?? 0, ageMs: 1000 }),
     settingsWritten: (pack) => writes.push(pack),
   });
   return { m, published, silences, log, writes };
@@ -391,10 +397,26 @@ describe("channel control", () => {
     assert.equal(CONTROL_ACTIONS[0].offValue, 2);
   });
 
-  it("refuses to switch until the firmware supports it", () => {
-    const v = validateControl("channel", "off");
-    assert.equal(v.ok, false);
-    assert.match(v.ok === false ? v.error : "", /does not forward this yet/);
+  it("sends the raw value the protocol wants for each direction", () => {
+    const off = validateControl("channel", "off");
+    assert.equal(off.ok && off.raw, 2);
+    const on = validateControl("channel", "on");
+    assert.equal(on.ok && on.raw, 1);
+  });
+
+  it("still refuses an action whose firmware is not there", () => {
+    // Nothing is pending today. The guard is what stops an action being
+    // offered in the dashboard before the gateway can carry it out.
+    const spec = { ...CONTROL_ACTIONS[0], pending: true };
+    const saved = CONTROL_BY_ACTION.channel;
+    CONTROL_BY_ACTION.channel = spec;
+    try {
+      const v = validateControl("channel", "off");
+      assert.equal(v.ok, false);
+      assert.match(v.ok === false ? v.error : "", /does not forward this yet/);
+    } finally {
+      CONTROL_BY_ACTION.channel = saved;
+    }
   });
 
   it("rejects an unknown action or value", () => {
@@ -1041,5 +1063,100 @@ describe("setpoint consistency", () => {
     const { m, writes } = manager();
     await m.submit("P1", { telemetry_interval_ms: 30_000 }, "ameya");
     assert.deepEqual(writes, []);
+  });
+});
+
+describe("channel control, end to end", () => {
+  const ackTopic = "emspl/a7f3c2/pack1/control/ack";
+
+  it("publishes the action, an expiry and the device it is for", async () => {
+    const { m, published } = manager();
+    await m.submitControl("P1", "channel", "off", "ameya");
+    await settled();
+    assert.equal(published[0].topic, "emspl/a7f3c2/pack1/control/set");
+    const body = JSON.parse(published[0].payload);
+    assert.equal(body.action, "channel");
+    assert.equal(body.value, "off");
+    assert.equal(body.target_uid, "AABBCCDDEEFF");
+    assert.ok(body.expires_at > Date.now(), "a control command must carry an expiry");
+    assert.equal(published[0].opts.retain, false, "a retained switch command would re-fire on reconnect");
+  });
+
+  it("does not call it applied on the gateway's word alone", async () => {
+    const { m } = manager();
+    const req = await m.submitControl("P1", "channel", "off", "ameya");
+    await settled();
+    m.handleAck(ackTopic, { device_id: "P1", status: "accepted", action: "channel", value: "off" });
+    await settled();
+    assert.equal(req.status, "verifying");
+  });
+
+  it("is applied once the pack reports the channel where it was asked to be", async () => {
+    const { m } = manager();
+    const req = await m.submitControl("P1", "channel", "off", "ameya");
+    await settled();
+    m.handleAck(ackTopic, { device_id: "P1", status: "accepted" });
+    await settled();
+    m.onTelemetry("P1", null, null, false); // channel open, as asked
+    await settled();
+    assert.equal(req.status, "applied");
+  });
+
+  it("ignores a reading that still shows the old state", async () => {
+    const { m } = manager();
+    const req = await m.submitControl("P1", "channel", "on", "ameya");
+    await settled();
+    m.handleAck(ackTopic, { device_id: "P1", status: "accepted" });
+    await settled();
+    m.onTelemetry("P1", null, null, false); // not closed yet
+    await settled();
+    assert.equal(req.status, "verifying", "one slow reading is not a failure");
+    m.onTelemetry("P1", null, null, true);
+    await settled();
+    assert.equal(req.status, "applied");
+  });
+
+  it("fails the request when the BMS quietly declines to close", async () => {
+    // The case that matters: asking to close while a protection is still
+    // latched. The BMS ignores it and says nothing, so without the
+    // read-back the dashboard would report a closed channel that is open.
+    const { m } = manager();
+    const req = await m.submitControl("P1", "channel", "on", "ameya");
+    await settled();
+    m.handleAck(ackTopic, { device_id: "P1", status: "accepted" });
+    await settled();
+    m.onTelemetry("P1", null, null, false);
+    m.tick(Date.now() + OPTS.controlVerifyTimeoutMs + 1000);
+    await settled();
+    assert.equal(req.status, "rejected");
+    assert.match(req.error ?? "", /still reports its channel open/);
+    assert.match(req.error ?? "", /protection is latched/);
+  });
+
+  it("fails it when the gateway could not put the frame on the bus", async () => {
+    const { m } = manager();
+    const req = await m.submitControl("P1", "channel", "off", "ameya");
+    await settled();
+    m.handleAck(ackTopic, {
+      device_id: "P1",
+      status: "error",
+      reason: "CAN write failed, the channel was not switched",
+    });
+    await settled();
+    assert.equal(req.status, "rejected");
+    assert.match(req.error ?? "", /CAN write failed/);
+  });
+
+  it("will not open the channel under load, before anything is published", async () => {
+    const { m, published } = manager({ currentA: 42 });
+    await assert.rejects(
+      () => m.submitControl("P1", "channel", "off", "ameya"),
+      (e: ConfigError) => {
+        assert.equal(e.status, 409);
+        assert.match(e.message, /opening the channel under load/);
+        return true;
+      },
+    );
+    assert.deepEqual(published, [], "nothing should reach the broker");
   });
 });

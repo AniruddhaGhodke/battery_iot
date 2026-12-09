@@ -197,6 +197,7 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `CONFIG_ACK_TIMEOUT_S` | 20 | No acknowledgement within this and the request is given up on |
 | `CONFIG_RESTART_GRACE_S` | 120 | How long telemetry may take to return after an acknowledged restart |
 | `CONFIG_VERIFY_TIMEOUT_S` | 120 | How long a BMS setpoint write waits for the pack to broadcast the new value back |
+| `CONTROL_VERIFY_TIMEOUT_S` | 30 | How long a channel switch waits for the pack to report the new state |
 | `CONTROL_SET_TOPIC` / `CONTROL_ACK_TOPIC` | `emspl/a7f3c2/{slug}/control/set` / `…/ack` | Channel control topics, deliberately separate from configuration |
 | `CONTROL_EXPIRY_S` | 60 | A control command the firmware receives after this must be ignored |
 | `CONTROL_MAX_CURRENT_A` | 5 | The channel is not opened above this current |
@@ -618,8 +619,8 @@ acknowledgement, as the gateway's own settings do.
 
 Opening and closing the pack's channel is a control action, not a setting, and
 is handled separately (`lib/pack-control.ts`, the Channel control section on
-/settings). Unlike the setpoints it is still **pending**: the gateway does not
-forward `0x07` yet, and it should not until the interlocks below are agreed.
+/settings), with its own topic, its own ACL entry, an expiry, an interlock and
+a confirmation step.
 
 **The protocol has one channel command, not two.** `0x07` switches the channel
 as a whole; there is no separate charge-relay and discharge-relay command,
@@ -645,7 +646,27 @@ The payload on `emspl/a7f3c2/<slug>/control/set`:
 ```
 
 Acknowledgements come back on `.../control/ack` in the same shape as a
-configuration ack.
+configuration ack, and like a setpoint write they are **not** the end of it.
+The gateway can only say it put `0x07` on the bus. The BMS will not close a
+channel while a protection is still latched, and it declines without saying
+so — which is exactly the moment someone reaches for the button. So the
+request goes to `verifying` and the pack's own `bms_status.channel_closed`
+decides it: matching state within `CONTROL_VERIFY_TIMEOUT_S` (30 s) is
+`applied`, and anything else is `rejected` saying the channel did not move.
+
+Three guards sit in front of that, in order:
+
+| Where | What |
+|---|---|
+| Dashboard | Two clicks. The first arms one direction, the second sends; anything else cancels |
+| Server | The interlock — not opened above `CONTROL_MAX_CURRENT_A` (5 A), nothing switched on telemetry older than two minutes. Checked before anything is published, never in the browser |
+| Gateway | A command past `expires_at` is dropped, and a board whose clock is not synchronised refuses outright rather than assuming a queued command is fresh |
+
+That last one is the one that is easy to get wrong. The broker keeps queued
+messages for an offline pack, so without an expiry check a command sent and
+forgotten fires when the board reconnects — possibly days later, possibly
+under load. And a board with no clock cannot tell a stale command from a
+fresh one, so it must refuse rather than guess: `src/controlManager.cpp`.
 
 Set **`bms_power_on_default`** (`0x0C`) to match whatever you decide: a channel
 opened remotely closes again on the next power cycle unless that says
