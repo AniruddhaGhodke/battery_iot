@@ -7,6 +7,16 @@
 {$SITE_ADDRESS} {
 	encode zstd gzip
 
+	# Access log to stdout, so it lands in `docker compose logs caddy`.
+	# The reason it is here: a pack downloads firmware over plain HTTPS from
+	# this server, and without a log there is no way to tell a device that
+	# never tried from one that tried and failed. That distinction decides
+	# whether an OTA problem is in the firmware or in the transfer.
+	log {
+		output stdout
+		format console
+	}
+
 	# Firmware images, served straight from the shared volume with no basic
 	# auth: the ESP32 downloads these itself and cannot send credentials.
 	# Only "<64 hex>.bin" is ever written there by the dashboard, so a name
