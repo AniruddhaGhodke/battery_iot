@@ -418,6 +418,28 @@ async function postControl(req: http.IncomingMessage, res: http.ServerResponse) 
   }
 }
 
+/** POST /cancel — stop waiting on an open request. */
+async function postCancel(req: http.IncomingMessage, res: http.ServerResponse) {
+  try {
+    const body = (await readJson(req)) as Record<string, unknown>;
+    const id = Number(body.id);
+    if (!Number.isInteger(id) || id <= 0) throw new ConfigError("id is required", 400);
+    if (!configs) throw new ConfigError("ingest is still starting up", 503);
+    const by =
+      typeof body.requested_by === "string" && body.requested_by.trim()
+        ? body.requested_by.trim().slice(0, 100)
+        : "unknown";
+    const r = await configs.cancel(id, by);
+    json(res, 200, { id: r.id, device_id: r.deviceId, status: r.status });
+  } catch (e) {
+    if (e instanceof ConfigError) json(res, e.status, { error: e.message, details: e.details });
+    else {
+      console.warn(`[config] cancel failed: ${(e as Error).message}`);
+      json(res, 500, { error: (e as Error).message });
+    }
+  }
+}
+
 /**
  * POST /ota — start a firmware update. The body names an uploaded image by
  * id; its version and hash are read here rather than taken from the caller,
@@ -477,6 +499,8 @@ const server = http.createServer((req, res) => {
     void postControl(req, res);
   } else if (req.method === "POST" && req.url === "/config") {
     void postConfig(req, res);
+  } else if (req.method === "POST" && req.url === "/cancel") {
+    void postCancel(req, res);
   } else if (req.url === "/health") {
     res.writeHead(200, { "content-type": "text/plain" }).end("ok");
   } else if (req.url === "/status") {

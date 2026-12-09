@@ -1,20 +1,61 @@
 #!/usr/bin/env bash
-# Release to the droplet: copy the compose files, pull the newest images, restart.
-# Push to main first and wait for the "Build & push images" workflow.
+# Release to the droplet: copy the compose files, pull the images for this
+# commit, restart.
 #
-#   ./deploy/deploy.sh                 latest
+#   ./deploy/deploy.sh                 deploy the commit you are standing on
 #   TAG=sha-abc1234 ./deploy/deploy.sh   a specific build (rollback)
+#   TAG=latest ./deploy/deploy.sh        whatever built most recently
+#
+# Why not "latest": web and ingest are two independent jobs in the build
+# matrix and publish at different times. Pulling "latest" a minute after a
+# push can take a new web image against a month-old ingest, or the reverse,
+# and the two halves disagree in ways that look like application bugs. This
+# has caused four bad deploys.
+#
+# Pinning to this commit's sha tag removes the race by construction: either
+# both images for that commit exist, or the deploy waits.
 
 set -euo pipefail
+
+cd "$(dirname "$0")"
 
 HOST="${DEPLOY_HOST:-deploy@159.89.160.225}"
 KEY="${DEPLOY_KEY:-$HOME/.ssh/battery_iot_droplet}"
 DIR=/opt/battery-iot
-TAG="${TAG:-latest}"
+# docker/metadata-action tags every build sha-<7 chars>.
+TAG="${TAG:-sha-$(git rev-parse --short=7 HEAD)}"
+WAIT_MIN="${WAIT_MIN:-15}"
 
-cd "$(dirname "$0")"
+if [ -n "$(git status --porcelain)" ]; then
+  echo "warning: working tree is dirty — deploying $TAG, which is the last commit, not what is on disk" >&2
+fi
+
+if [ "$TAG" != "latest" ] && ! git merge-base --is-ancestor HEAD "@{upstream}" 2>/dev/null; then
+  echo "error: HEAD is not pushed, so no images will ever be built for $TAG. Push first." >&2
+  exit 1
+fi
+
 # mosquitto/auth (the broker logins) lives only on the droplet and is not copied.
 ssh -i "$KEY" "$HOST" "mkdir -p $DIR/mosquitto"
 scp -i "$KEY" docker-compose.yml Caddyfile "$HOST:$DIR/"
 scp -i "$KEY" mosquitto/mosquitto.conf mosquitto/acl "$HOST:$DIR/mosquitto/"
+# Wait for BOTH images of this commit to exist before touching anything.
+# A pull that half-succeeds is exactly the failure this is here to prevent,
+# so the images are checked before compose is allowed near them.
+echo "waiting for both images at $TAG (up to ${WAIT_MIN}m)..."
+ssh -i "$KEY" "$HOST" "
+  set -eu
+  deadline=\$(( \$(date +%s) + $WAIT_MIN * 60 ))
+  for img in ingest web; do
+    ref=ghcr.io/aniruddhaghodke/battery-iot-\$img:$TAG
+    until docker manifest inspect \$ref >/dev/null 2>&1; do
+      if [ \$(date +%s) -ge \$deadline ]; then
+        echo \"timed out waiting for \$ref — is the build still running?\" >&2
+        exit 1
+      fi
+      sleep 15
+    done
+    echo \"  \$img ready\"
+  done"
+
 ssh -i "$KEY" "$HOST" "cd $DIR && export TAG=$TAG && docker compose pull && docker compose up -d --remove-orphans && docker image prune -f && docker compose ps"

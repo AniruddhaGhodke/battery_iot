@@ -289,6 +289,30 @@ export function Settings({ initial }: { initial: Payload }) {
     }
   }
 
+  /**
+   * Gives up on a request. Deliberately worded "stop waiting" rather than
+   * "cancel": nothing is recalled, and for an OTA already downloading the
+   * pack will flash the image whatever this page says.
+   */
+  async function cancelRequest(id: number) {
+    setError([]);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/cancel", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      const body = (await res.json()) as { error?: string };
+      if (!res.ok) setError([body.error ?? `could not cancel (${res.status})`]);
+      await refresh();
+    } catch (e) {
+      setError([(e as Error).message]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const addressable = pack?.topicSlug != null;
   const pendingCount = CONFIG_FIELDS.filter((f) => f.pending).length;
 
@@ -529,6 +553,23 @@ export function Settings({ initial }: { initial: Payload }) {
                   by {r.requestedBy}
                   {r.error ? ` · ${r.error}` : ""}
                 </p>
+                {!isFinal(r.status) ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void cancelRequest(r.id)}
+                      className="rounded-lg border border-line bg-white px-2.5 py-1 text-xs text-ink-2 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Stop waiting
+                    </button>
+                    <span className="text-xs text-ink-3">
+                      {r.status === "downloading"
+                        ? "The pack is already downloading; it will finish and flash regardless."
+                        : "Stops the server waiting. It cannot recall a command the pack already has."}
+                    </span>
+                  </div>
+                ) : null}
               </li>
             ))}
           </ul>

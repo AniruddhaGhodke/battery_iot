@@ -598,7 +598,11 @@ export type RequestStatus =
   | "applied"
   | "rejected"
   | "timeout"
-  | "failed";
+  | "failed"
+  // A person stopped waiting. Distinct from "failed", which means the pack
+  // tried and could not: cancelling does not recall a command the pack has
+  // already been handed.
+  | "cancelled";
 
 export const STATUS_LABEL: Record<RequestStatus, string> = {
   pending: "Pending",
@@ -610,9 +614,16 @@ export const STATUS_LABEL: Record<RequestStatus, string> = {
   rejected: "Rejected by the device",
   timeout: "No response",
   failed: "Could not send",
+  cancelled: "Cancelled",
 };
 
 /** Statuses that will not change again. */
 export function isFinal(s: RequestStatus): boolean {
-  return s === "applied" || s === "rejected" || s === "timeout" || s === "failed";
+  return (
+    s === "applied" ||
+    s === "rejected" ||
+    s === "timeout" ||
+    s === "failed" ||
+    s === "cancelled"
+  );
 }

@@ -198,6 +198,19 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `CONFIG_RESTART_GRACE_S` | 120 | How long telemetry may take to return after an acknowledged restart |
 | `CONFIG_VERIFY_TIMEOUT_S` | 120 | How long a BMS setpoint write waits for the pack to broadcast the new value back |
 | `CONTROL_VERIFY_TIMEOUT_S` | 30 | How long a channel switch waits for the pack to report the new state |
+
+### Giving up on a request
+
+"Stop waiting" on /settings closes an open request and frees the pack for
+another one. It recalls nothing. A command the pack already holds will be
+acted on; an OTA already downloading will finish and flash; and a message the
+broker is still holding for an offline pack will be delivered when it
+reconnects. That last case is why a channel command carries `expires_at` and
+a configuration change does not.
+
+Cancelling is `cancelled`, not `failed`, because the two read differently:
+failed means the pack tried and could not, cancelled means a person stopped
+waiting.
 | `CONTROL_SET_TOPIC` / `CONTROL_ACK_TOPIC` | `emspl/a7f3c2/{slug}/control/set` / `…/ack` | Channel control topics, deliberately separate from configuration |
 | `CONTROL_EXPIRY_S` | 60 | A control command the firmware receives after this must be ignored |
 | `CONTROL_MAX_CURRENT_A` | 5 | The channel is not opened above this current |
@@ -708,6 +721,7 @@ is the contract. On `emspl/a7f3c2/<slug>/config/ack`:
 | `applied` | Acknowledged, and for a restart telemetry has resumed or the BMS has confirmed the value |
 | `rejected` | The device refused it, or the BMS silently dropped the value, with the reason |
 | `timeout` | No acknowledgement, it never came back after a restart, or it never broadcast the setpoint |
+| `cancelled` | Someone stopped waiting. Note what this does **not** mean: a command already delivered is still acted on, and an OTA already downloading still flashes |
 | `failed` | The publish itself did not get through (usually the ACL) |
 
 History is in `config_requests`:

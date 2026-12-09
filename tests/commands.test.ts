@@ -662,7 +662,7 @@ describe("firmware updates", () => {
     m.tick(Date.now() + OPTS.ackTimeoutMs + 1);
     await settled();
     assert.equal(req.status, "timeout");
-    assert.match(req.error ?? "", /refused the command without reporting why/);
+    assert.match(req.error ?? "", /reported that only on its serial console/);
   });
 
   it("will not start a second rollout while one is in flight", async () => {
@@ -1158,5 +1158,76 @@ describe("channel control, end to end", () => {
       },
     );
     assert.deepEqual(published, [], "nothing should reach the broker");
+  });
+});
+
+describe("giving up on a request", () => {
+  const ackTopic = "emspl/a7f3c2/pack1/config/ack";
+  const otaTopic = "emspl/a7f3c2/pack1/ota/status";
+
+  it("closes an open request as cancelled, naming who stopped waiting", async () => {
+    const { m } = manager();
+    const req = await m.submit("P1", { telemetry_interval_ms: 30_000 }, "ameya");
+    await settled();
+    await m.cancel(req.id, "ameya");
+    assert.equal(req.status, "cancelled");
+    assert.match(req.error ?? "", /cancelled by ameya/);
+  });
+
+  it("frees the pack for another request", async () => {
+    const { m } = manager();
+    const first = await m.submit("P1", { telemetry_interval_ms: 30_000 }, "ameya");
+    await settled();
+    // One open request per pack, so this is the thing cancelling has to fix.
+    await assert.rejects(() => m.submit("P1", { telemetry_interval_ms: 20_000 }, "ameya"));
+    await m.cancel(first.id, "ameya");
+    const second = await m.submit("P1", { telemetry_interval_ms: 20_000 }, "ameya");
+    assert.ok(!isFinal(second.status));
+  });
+
+  it("cancels a download, which does not stop the pack flashing it", async () => {
+    const { m } = manager();
+    const req = await m.submitOta("P1", IMAGE, "ameya");
+    await settled();
+    m.handleOtaStatus(otaTopic, { device_uid: "AABBCCDDEEFF", phase: "downloading" });
+    await settled();
+    assert.equal(req.status, "downloading");
+
+    const warnings: string[] = [];
+    const realWarn = console.warn;
+    console.warn = (...a: unknown[]) => void warnings.push(a.join(" "));
+    try {
+      await m.cancel(req.id, "ameya");
+    } finally {
+      console.warn = realWarn;
+    }
+
+    assert.equal(req.status, "cancelled");
+    assert.ok(
+      warnings.some((w) => /will finish and flash it regardless/.test(w)),
+      "cancelling a download must say plainly that it changes nothing on the pack",
+    );
+  });
+
+  it("refuses to cancel something already finished", async () => {
+    const { m } = manager();
+    const req = await m.submit("P1", { telemetry_interval_ms: 30_000 }, "ameya");
+    await settled();
+    m.handleAck(ackTopic, { device_id: "P1", status: "accepted" });
+    await settled();
+    assert.equal(req.status, "applied");
+    await assert.rejects(
+      () => m.cancel(req.id, "ameya"),
+      (e: ConfigError) => e.status === 409,
+    );
+  });
+
+  it("does not count a cancelled request as a failure", async () => {
+    const { m } = manager();
+    const before = m.stats.failed;
+    const req = await m.submit("P1", { telemetry_interval_ms: 30_000 }, "ameya");
+    await settled();
+    await m.cancel(req.id, "ameya");
+    assert.equal(m.stats.failed, before, "a person giving up is not the device failing");
   });
 });

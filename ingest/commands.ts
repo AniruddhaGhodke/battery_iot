@@ -289,6 +289,47 @@ export class ConfigManager {
   }
 
   /**
+   * Gives up on an open request.
+   *
+   * What this does and does not do is worth being exact about, because the
+   * wording in the dashboard depends on it. It stops the server waiting and
+   * frees the pack for another request. It does NOT recall anything: a
+   * command already delivered will be acted on, and an OTA already
+   * downloading will finish and flash. The broker may also still be holding
+   * the message for an offline pack, which will receive it when it
+   * reconnects — that is what `expires_at` is for on a channel command, and
+   * why a configuration change has no such protection.
+   */
+  async cancel(id: number, requestedBy: string): Promise<ConfigRequest> {
+    const req = this.open.get(id);
+    if (!req) {
+      // Either it finished already, or it is a row left open by a restart
+      // of an older build. Close the row either way, so the dashboard stops
+      // showing something nobody is waiting for.
+      const rows = await this.sql<{ id: string }[]>`
+        update config_requests
+           set status = 'cancelled',
+               error = ${`cancelled by ${requestedBy}`}
+         where id = ${id}
+           and status not in ('applied','rejected','timeout','failed','cancelled')
+        returning id`;
+      if (!rows.length) throw new ConfigError(`request ${id} is not open`, 409);
+      console.log(`[config] #${id} cancelled by ${requestedBy} (no live state)`);
+      throw new ConfigError(`request ${id} was already closed; the row is now cancelled`, 409);
+    }
+
+    const wasDownloading = req.status === "downloading";
+    await this.finish(id, "cancelled", `cancelled by ${requestedBy}`, req.ack);
+    console.log(`[config] #${id} ${req.deviceId} cancelled by ${requestedBy}`);
+    if (wasDownloading) {
+      console.warn(
+        `[config] #${id} was already downloading — the pack will finish and flash it regardless`,
+      );
+    }
+    return req;
+  }
+
+  /**
    * Starts a firmware update. The image is not sent over MQTT: the device is
    * told where to fetch it and what it must hash to, and pulls it itself.
    */
@@ -771,7 +812,7 @@ export class ConfigManager {
             r.id,
             "timeout",
             ota
-              ? "the device never acknowledged the update. It was either not listening, or it refused the command without reporting why — check its console"
+              ? "the device never acknowledged the update. Either it is not subscribed to the OTA topic, or it refused the image and reported that only on its serial console — an empty OTA_ROOT_CA_CERT in its build does exactly that"
               : "no acknowledgement from the device",
           );
         }
