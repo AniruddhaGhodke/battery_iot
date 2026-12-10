@@ -594,27 +594,48 @@ fixes that field's scale; see `lib/bms-setpoints.ts`.
 
 ### How a setpoint reaches the BMS
 
-The server does the scaling; the gateway is a pipe. A setpoint change adds one
-array to the ordinary `config/set` payload, alongside any gateway settings in
-the same request:
+The server does the scaling; the gateway is a pipe. A setpoint change goes out
+as **one `config/set` message per parameter**, and gateway settings travel in a
+message of their own:
 
 ```json
 {
   "target_uid": "cc67aad5d8c4",
-  "bms_can": [ { "cmd": 1, "value": 290 }, { "cmd": 11, "value": 310 } ]
+  "bms_parameter_id": 1,
+  "value_raw": 290,
+  "confirm_bms_write": "CONFIRM_BMS_PARAMETER_WRITE"
 }
 ```
 
-`cmd` is the command byte from the table above and `value` is the raw 16-bit
-count — already multiplied by that field's `canScale`, already rounded. The
-gateway refuses any command outside those 19 (`BMS_WRITABLE_COMMANDS` in
-`src/configManager.cpp`), refuses a value above 65535, and **refuses the whole
-batch if any entry is bad**: half of a protection change applied leaves the
-pack in neither the old state nor the new one. It then writes each frame to
-`0xF4` as `cmd`, `value >> 8`, `value & 0xFF`, 25 ms apart, and reports in the
-ack how many went out (`bms_can_sent`, `bms_can_failed`). A frame that could
-not be put on the bus comes back as `status: "error"` so the request fails at
-once instead of waiting for a read-back that cannot come.
+`bms_parameter_id` is the command byte from the table above and `value_raw` is
+the raw 16-bit count — already multiplied by that field's `canScale`, already
+rounded. `confirm_bms_write` must be exactly that string or the device refuses
+the write.
+
+One parameter per message is the firmware's rule, not a preference: it reads a
+single `bms_parameter_id` per request and refuses outright any request that
+also carries `can_baud_kbps`, `telemetry_interval_ms` or `device_id`
+(`prepareBmsParameterAck` in `src/main.cpp`). A request changing three
+setpoints and the telemetry interval therefore becomes four messages, each
+acknowledged separately; the request is not finished until the last one is in,
+and any single refusal fails all of it rather than reporting success on a
+half-applied change.
+
+The gateway only writes commands on its own allow-list
+(`isRemoteWritableBmsParameter` in `include/canService.h`): `0x01`–`0x06`,
+`0x0A`, `0x0B`, `0x11` and `0x14`–`0x1B`. `0x08`, `0x0C`, `0x0E` and `0x0F` are
+not on it, so the server refuses those with a 400 rather than publishing a
+write that cannot land, and the settings page marks them. It also refuses a
+write while BMS telemetry is stale (older than 3 s), which is how a parameter
+write cannot be sent into a bus that is not answering.
+
+`0x18` is the only signed parameter: it goes as a plain negative number and the
+firmware encodes the two's complement itself. Sending the encoded form would be
+refused as out of range.
+
+The ack says `sent_to_can_driver` when the frame is on the bus — not that the
+BMS took the value, which is what the read-back below is for — `rejected` with
+a reason, or `disabled` on a build without `DEVICE_ENABLE_REMOTE_BMS_WRITES`.
 
 Scaling lives on the server for one reason: a second copy in firmware is a
 second copy to keep in step, and a factor-of-ten error on a protection
@@ -626,8 +647,10 @@ Two things the protocol document still does not settle:
 1. **Are the voltage setpoints per cell or per pack?** The fields above assume
    per cell, which is how a BMS protects cells, and the read-back agrees for
    `0x01`, `0x05`, `0x0A` and `0x0B` on the packs seen so far. `0x18` (low
-   temperature) has never been confirmed either way — its encoding for a
-   negative value is unknown, so leave it alone.
+   temperature) has never been confirmed either way, though its encoding is
+   now known: the firmware takes a signed −100..0 and does the two's
+   complement itself. Until a pack is seen reporting it back, treat the
+   scale as unverified.
 2. **`0x08` is encoded backwards from everything else.** Auto-balance uses
    `0x0002` for on and `0x0001` for off, while `0x07`, `0x0C`, `0x0D` and
    `0x15` all use `0x0001` for on. `lib/pack-config.ts` keeps the inversion.

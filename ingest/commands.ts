@@ -23,10 +23,12 @@
 import type { Sql } from "postgres";
 import type { MqttClient } from "mqtt";
 import {
-  canFrames,
+  bmsWrites,
+  type ConfigKey,
   type ConfigSettings,
   FIELD_BY_KEY,
   redactSecrets,
+  unwritableParameters,
   isFinal,
   RESTART_GRACE_MS,
   type RequestStatus,
@@ -89,6 +91,15 @@ export type ConfigRequest = {
    * it put the frame on the bus.
    */
   expectChannel: boolean | null;
+  /**
+   * Messages still waiting to be acknowledged.
+   *
+   * A set of settings goes out as several messages — one per BMS parameter,
+   * plus one for the gateway's own settings — because the firmware refuses
+   * a request that mixes them and reads one parameter per message. The
+   * request is not finished until the last acknowledgement is in.
+   */
+  pendingAcks: number;
   /**
    * Readings seen from the pack since it acknowledged.
    *
@@ -198,9 +209,21 @@ export type ParsedAck = {
   error: string | null;
   /** Heard, but still working on it: another acknowledgement is coming. */
   provisional: boolean;
+  /** Which BMS parameter this answers, when the device says. */
+  commandId: number | null;
 };
 
-const ACCEPTED = new Set(["accepted", "applied", "ok", "success", "done"]);
+const ACCEPTED = new Set([
+  "accepted",
+  "applied",
+  "ok",
+  "success",
+  "done",
+  // The supplier's wording for a parameter write: the frame is on the bus.
+  // It is not a claim that the BMS took the value — that is what the
+  // read-back check below is for.
+  "sent_to_can_driver",
+]);
 const REJECTED = new Set([
   "rejected",
   "failed",
@@ -212,6 +235,9 @@ const REJECTED = new Set([
   "rejected_rolled_back",
   // Another credential change is already being tested.
   "busy",
+  // Built without DEVICE_ENABLE_REMOTE_BMS_WRITES. A refusal, and one whose
+  // reason names the build flag, so it reads clearly on the dashboard.
+  "disabled",
 ]);
 
 /**
@@ -237,6 +263,7 @@ export function parseAck(doc: unknown): ParsedAck {
     accepted: null,
     error: null,
     provisional: false,
+    commandId: null,
   };
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) return out;
   const d = doc as Record<string, unknown>;
@@ -262,6 +289,12 @@ export function parseAck(doc: unknown): ParsedAck {
 
   const err = d.error ?? d.message ?? d.reason;
   if (typeof err === "string" && err.trim()) out.error = err.trim().slice(0, 500);
+
+  // Which parameter the device is answering about. It does not echo our
+  // request_id on a BMS write, so this is the only thing that names the
+  // field in a refusal.
+  const cmd = d.command_id ?? d.bms_parameter_id;
+  if (typeof cmd === "number" && Number.isInteger(cmd) && cmd >= 0) out.commandId = cmd;
 
   return out;
 }
@@ -423,6 +456,7 @@ export class ConfigManager {
       kind: "ota",
       settings: {},
       expectChannel: null,
+      pendingAcks: 1,
       readingsSinceAck: 0,
       expect: [],
       firmware: { id: image.id, version: image.version, sha256: image.sha256 },
@@ -565,8 +599,13 @@ export class ConfigManager {
 
     const target = this.address(deviceId);
     // The BMS writes, already converted to the counts the protocol carries.
-    const frames = canFrames(v.settings);
-    this.refuseInconsistent(deviceId, frames);
+    const writes = bmsWrites(v.settings);
+    const unwritable = unwritableParameters(writes);
+    if (unwritable.length) throw new ConfigError("the device will not write these", 400, unwritable);
+    this.refuseInconsistent(
+      deviceId,
+      writes.map((w) => ({ key: w.key, value: w.valueRaw })),
+    );
 
     const now = Date.now();
     const rows = await this.sql<{ id: string }[]>`
@@ -588,10 +627,11 @@ export class ConfigManager {
       kind: "config",
       settings: v.settings,
       firmware: null,
-      expect: frames
-        .filter((f) => isVerifiable(f.key))
-        .map((f) => ({ key: f.key, reported: REPORTED_FOR_FIELD[f.key], value: f.value })),
+      expect: writes
+        .filter((w) => isVerifiable(w.key))
+        .map((w) => ({ key: w.key, reported: REPORTED_FOR_FIELD[w.key], value: w.valueRaw })),
       expectChannel: null,
+      pendingAcks: 0,
       readingsSinceAck: 0,
       status: "pending",
       restarts: v.restarts,
@@ -605,37 +645,64 @@ export class ConfigManager {
     this.stats.submitted++;
     // Say so before publishing, not after: the pack can broadcast the new
     // value before our own acknowledgement comes back.
-    if (frames.length) this.deps.settingsWritten?.(deviceId);
+    if (writes.length) this.deps.settingsWritten?.(deviceId);
 
     const topic = topicFor(this.opts.setTopic, target.slug);
+
+    // One message per BMS parameter, and the gateway settings in a message
+    // of their own. Not a style choice: the firmware refuses a request that
+    // carries both (prepareBmsParameterAck, "Do not mix BMS CAN writes with
+    // device configuration"), and it reads one bms_parameter_id per message,
+    // so a batch would silently write only the first.
+    //
     // target_uid is what makes a shared topic safe: every board checks it and
     // only the addressed one acts (firmware: commandTargetsThisDevice).
-    const body = JSON.stringify({
-      target_uid: target.uid,
-      ...v.settings,
-      // The BMS commands go as finished numbers: a header byte and the
-      // 16-bit value, exactly what goes on CAN id 0xF4. The gateway does no
-      // arithmetic on them, so there is no second copy of the scale table
-      // to drift out of step with this one.
-      ...(frames.length ? { bms_can: frames.map((f) => ({ cmd: f.cmd, value: f.value })) } : {}),
-    });
-    // Not retained: a retained configuration would be redelivered on every
-    // reconnect and reapplied, which is the wrong behaviour for a command.
-    this.client.publish(topic, body, { qos: 1, retain: false }, (err) => {
-      if (err) void this.finish(id, "failed", `publish failed: ${err.message}`);
-      else void this.markSent(id);
-    });
-    // Logged from the redacted copy, not from `body`: the published message
-    // carries the real Wi-Fi password and this line would otherwise put it
-    // in the container logs, where it would outlive the request by weeks.
-    console.log(
-      `[config] #${id} ${deviceId} -> ${topic} ` +
-        JSON.stringify({
+    const gateway: ConfigSettings = {};
+    for (const [k, value] of Object.entries(v.settings)) {
+      if (!FIELD_BY_KEY[k as ConfigKey]?.canCommand) gateway[k as ConfigKey] = value;
+    }
+
+    const messages: { body: Record<string, unknown>; label: string }[] = [];
+    if (Object.keys(gateway).length) {
+      messages.push({ body: { target_uid: target.uid, ...gateway }, label: "gateway settings" });
+    }
+    for (const w of writes) {
+      messages.push({
+        body: {
           target_uid: target.uid,
-          ...redactSecrets(v.settings),
-          ...(frames.length ? { bms_can: frames.map((f) => ({ cmd: f.cmd, value: f.value })) } : {}),
-        }),
-    );
+          bms_parameter_id: w.parameterId,
+          value_raw: w.valueRaw,
+          // The firmware will not act on a parameter write without this
+          // exact string. It is a guard against a malformed or truncated
+          // message writing a protection limit by accident.
+          confirm_bms_write: "CONFIRM_BMS_PARAMETER_WRITE",
+        },
+        label: w.key,
+      });
+    }
+
+    // Every message is acknowledged separately, so the request is not done
+    // until the last one is in. Set before publishing: an ack can arrive
+    // while we are still sending the rest.
+    req.pendingAcks = messages.length;
+
+    for (const m of messages) {
+      // Not retained: a retained configuration would be redelivered on every
+      // reconnect and reapplied, which is the wrong behaviour for a command.
+      this.client.publish(topic, JSON.stringify(m.body), { qos: 1, retain: false }, (err) => {
+        if (err) void this.finish(id, "failed", `publish failed: ${err.message}`);
+        else void this.markSent(id);
+      });
+      // Logged from a redacted copy, never from what was published: a
+      // gateway message carries the real Wi-Fi password, and this line
+      // would otherwise put it in the container logs, where it would
+      // outlive the request by weeks.
+      const shown =
+        m.label === "gateway settings"
+          ? { target_uid: target.uid, ...redactSecrets(gateway) }
+          : m.body;
+      console.log(`[config] #${id} ${deviceId} -> ${topic} ${JSON.stringify(shown)}`);
+    }
     return req;
   }
 
@@ -685,6 +752,7 @@ export class ConfigManager {
       firmware: null,
       expect: [],
       expectChannel: v.value === "on",
+      pendingAcks: 1,
       readingsSinceAck: 0,
       status: "pending",
       restarts: false,
@@ -733,9 +801,29 @@ export class ConfigManager {
     req.ackedAt = Date.now();
 
     if (ack.accepted === false) {
-      void this.finish(req.id, "rejected", ack.error ?? "the device rejected the settings", doc);
+      // One refusal fails the whole request, even if other parameters in it
+      // went through. Saying "applied" because three of four landed would
+      // leave the pack in a state nobody asked for and nobody can see.
+      const which = ack.commandId === null ? "" : ` (command 0x${ack.commandId.toString(16)})`;
+      void this.finish(
+        req.id,
+        "rejected",
+        (ack.error ?? "the device rejected the settings") + which,
+        doc,
+      );
       return;
     }
+
+    // A request that went out as several messages gets an acknowledgement
+    // for each. Only the last one means the device has everything.
+    if (req.pendingAcks > 1) {
+      req.pendingAcks--;
+      console.log(
+        `[config] #${req.id} ${req.deviceId} acknowledged one of its writes, ${req.pendingAcks} still out`,
+      );
+      return;
+    }
+    req.pendingAcks = 0;
 
     if (ack.provisional) {
       // Wait for the second word. The pack is off testing the new network

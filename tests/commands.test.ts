@@ -16,7 +16,7 @@ import {
 } from "../lib/pack-control.ts";
 import {
   canEncode,
-  canFrames,
+  bmsWrites,
   CONFIG_FIELDS,
   fieldError,
   FIELD_BY_KEY,
@@ -169,6 +169,7 @@ describe("parseAck", () => {
       accepted: true,
       error: null,
       provisional: false,
+      commandId: null,
     });
   });
 
@@ -832,7 +833,7 @@ describe("BMS setpoint units", () => {
     });
     assert.ok(v.ok);
     assert.deepEqual(
-      canFrames(v.settings).map((f) => [f.key, f.cmd, f.value]),
+      bmsWrites(v.settings).map((w) => [w.key, w.parameterId, w.valueRaw]),
       [
         ["bms_over_discharge_v", 0x01, 245],
         ["bms_over_charge_v", 0x05, 355],
@@ -849,14 +850,16 @@ describe("BMS setpoint units", () => {
     for (const value of [2, 1]) {
       const v = validateSettings({ bms_auto_balance: value });
       assert.ok(v.ok);
-      assert.deepEqual(canFrames(v.settings), [{ key: "bms_auto_balance", cmd: 0x08, value }]);
+      assert.deepEqual(bmsWrites(v.settings), [
+      { key: "bms_auto_balance", parameterId: 0x08, valueRaw: value },
+    ]);
     }
   });
 
   it("leaves the gateway's own settings off the CAN bus", () => {
     const v = validateSettings({ telemetry_interval_ms: 30_000, device_id: "PACK_A" });
     assert.ok(v.ok);
-    assert.deepEqual(canFrames(v.settings), []);
+    assert.deepEqual(bmsWrites(v.settings), []);
   });
 });
 
@@ -874,13 +877,85 @@ describe("writing a setpoint to the BMS", () => {
     await settled();
     assert.deepEqual(JSON.parse(published[0].payload), {
       target_uid: "AABBCCDDEEFF",
-      bms_over_discharge_v: 2.5,
-      bms_can: [{ cmd: 1, value: 250 }],
+      bms_parameter_id: 1,
+      value_raw: 250,
+      confirm_bms_write: "CONFIRM_BMS_PARAMETER_WRITE",
     });
 
     // The gateway says it put the frame on CAN. That is not the BMS
     // agreeing to it.
     m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
+    await settled();
+    assert.equal(req.status, "verifying");
+  });
+
+  it("never mixes a gateway setting with a parameter write", async () => {
+    // The firmware refuses a request carrying both, so a combined change
+    // has to be split or neither half lands.
+    const { m, published } = manager();
+    await m.submit("P1", { telemetry_interval_ms: 30_000, bms_over_discharge_v: 2.5 }, "ameya");
+    await settled();
+    assert.equal(published.length, 2);
+    const bodies = published.map((x) => JSON.parse(x.payload));
+    assert.deepEqual(bodies[0], { target_uid: "AABBCCDDEEFF", telemetry_interval_ms: 30_000 });
+    assert.deepEqual(bodies[1], {
+      target_uid: "AABBCCDDEEFF",
+      bms_parameter_id: 1,
+      value_raw: 250,
+      confirm_bms_write: "CONFIRM_BMS_PARAMETER_WRITE",
+    });
+    for (const b of bodies) {
+      assert.equal(
+        "bms_parameter_id" in b && "telemetry_interval_ms" in b,
+        false,
+        "no message may carry both",
+      );
+    }
+  });
+
+  it("sends a sub-zero temperature as a signed number", async () => {
+    // 0x18 is the one signed parameter. The firmware does the two's
+    // complement itself; doing it here as well would send 65436 and be
+    // refused as out of range.
+    const { m, published } = manager();
+    await m.submit("P1", { bms_low_temperature_c: -20 }, "ameya");
+    await settled();
+    assert.deepEqual(JSON.parse(published[0].payload), {
+      target_uid: "AABBCCDDEEFF",
+      bms_parameter_id: 0x18,
+      value_raw: -20,
+      confirm_bms_write: "CONFIRM_BMS_PARAMETER_WRITE",
+    });
+  });
+
+  it("names the parameter the device refused", async () => {
+    const { m } = manager();
+    const req = await m.submit("P1", { bms_over_discharge_v: 2.5 }, "ameya");
+    await settled();
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", {
+      device_id: "P1",
+      status: "rejected",
+      reason: "BMS telemetry is stale",
+      command_id: 1,
+    });
+    await settled();
+    assert.equal(req.status, "rejected");
+    assert.match(req.error ?? "", /stale/);
+    assert.match(req.error ?? "", /0x1/);
+  });
+
+  it("does not finish while an acknowledgement is still out", async () => {
+    const { m } = manager();
+    const req = await m.submit(
+      "P1",
+      { bms_over_discharge_v: 2.5, bms_over_temperature_c: 50 },
+      "ameya",
+    );
+    await settled();
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "sent_to_can_driver" });
+    await settled();
+    assert.equal(req.status, "sent", "one of two is not the whole request");
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "sent_to_can_driver" });
     await settled();
     assert.equal(req.status, "verifying");
   });
@@ -958,7 +1033,10 @@ describe("writing a setpoint to the BMS", () => {
       "ameya",
     );
     await settled();
-    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
+    // Two parameters means two messages, so two acknowledgements: the
+    // firmware will not take both in one request.
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "sent_to_can_driver" });
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "sent_to_can_driver" });
     await settled();
     // One of the two took; the other did not, and that only counts once
     // the pack has had its chance.
@@ -974,22 +1052,26 @@ describe("writing a setpoint to the BMS", () => {
     assert.equal(/over_discharge/.test(req.error ?? ""), false, "the one that took is not named");
   });
 
-  it("does not wait on a field the pack never broadcasts", async () => {
-    // Automatic balancing has no read-back in the protocol, so there is
-    // nothing to verify and holding the request open would be dishonest.
-    const { m } = manager();
-    const req = await m.submit("P1", { bms_auto_balance: 2 }, "ameya");
-    await settled();
-    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
-    await settled();
-    assert.equal(req.status, "applied");
+  it("refuses a parameter the firmware will not write", async () => {
+    // Automatic balancing (0x08) is not on the supplier's allow-list, so
+    // the device would refuse it. Better to say so before anything is
+    // published than to half-apply a request and report a refusal later.
+    const { m, published } = manager();
+    await assert.rejects(
+      () => m.submit("P1", { bms_auto_balance: 2 }, "ameya"),
+      (e: Error & { details?: string[] }) => {
+        assert.match(e.details?.join(" ") ?? "", /bms_auto_balance.*0x08/);
+        return true;
+      },
+    );
+    assert.equal(published.length, 0, "nothing goes out");
   });
 
   it("leaves a gateway-only change alone", async () => {
     const { m, published } = manager();
     const req = await m.submit("P1", { telemetry_interval_ms: 30_000 }, "ameya");
     await settled();
-    assert.equal("bms_can" in JSON.parse(published[0].payload), false);
+    assert.equal("bms_parameter_id" in JSON.parse(published[0].payload), false);
     m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
     await settled();
     assert.equal(req.status, "applied");
@@ -1045,13 +1127,19 @@ describe("setpoint consistency", () => {
       "ameya",
     );
     assert.ok(!isFinal(req.status), "the request should have gone out");
+    // One message per parameter now, but still one request: the pair is
+    // judged together before anything is published, which is what stops
+    // half of it going out and leaving the pack inconsistent.
     assert.deepEqual(
-      JSON.parse(published[0].payload).bms_can,
+      published.map((p) => {
+        const b = JSON.parse(p.payload);
+        return [b.bms_parameter_id, b.value_raw];
+      }),
       [
-        { cmd: 0x01, value: 290 },
-        { cmd: 0x0b, value: 310 },
+        [0x01, 290],
+        [0x0b, 310],
       ],
-      "both halves of the pair should be in the one message",
+      "both halves of the pair should go out",
     );
   });
 
@@ -1389,5 +1477,23 @@ describe("a change the pack has to go away and test", () => {
     m.handleAck(ackTopic, { device_id: "P1", status: "busy", reason: "Another change is in progress" });
     await settled();
     assert.equal(req.status, "rejected");
+  });
+});
+
+describe("the low-temperature limit, which is signed", () => {
+  it("accepts a value below zero", () => {
+    const v = validateSettings({ bms_low_temperature_c: -20 });
+    assert.ok(v.ok, v.ok ? "" : v.errors.join(" "));
+  });
+
+  it("still refuses one outside the protocol's range", () => {
+    assert.equal(validateSettings({ bms_low_temperature_c: -120 }).ok, false);
+    assert.equal(validateSettings({ bms_low_temperature_c: 5 }).ok, false);
+  });
+
+  it("keeps every other parameter unsigned", () => {
+    // A negative count anywhere else is refused by the device, so it has
+    // no business leaving here.
+    assert.equal(validateSettings({ bms_over_current_a: -30 }).ok, false);
   });
 });

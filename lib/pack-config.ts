@@ -94,6 +94,14 @@ type Common = {
    * value goes as it reads.
    */
   canScale?: number;
+  /**
+   * The parameter takes a signed value.
+   *
+   * Only 0x18 does. The firmware accepts a plain negative number there and
+   * encodes the two's complement itself; everywhere else a negative count
+   * is refused by the device, so the unsigned range is the right check.
+   */
+  canSigned?: boolean;
   /** Firmware does not forward this yet, so it cannot be sent. */
   pending?: boolean;
   /**
@@ -272,6 +280,7 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     group: "protection",
     target: "bms",
     canCommand: "0x18",
+    canSigned: true,
     restarts: false,
   },
   {
@@ -535,7 +544,13 @@ export function fieldError(f: FieldSpec, v: unknown): string | null {
     const finest = scale === 1 ? 1 : 1 / scale;
     return `${f.label}: the finest step is ${finest} ${f.unit}`.trimEnd();
   }
-  if (f.target === "bms" && (Math.round(wire) < 0 || Math.round(wire) > 65_535)) {
+  // Signed parameters get the int16 range, unsigned ones the uint16 range.
+  // Before this distinction existed the low-temperature limit was refused
+  // here for every value it can legally take, since its whole range is
+  // below zero.
+  const lo = f.canSigned ? -32_768 : 0;
+  const hi = f.canSigned ? 32_767 : 65_535;
+  if (f.target === "bms" && (Math.round(wire) < lo || Math.round(wire) > hi)) {
     return `${f.label}: does not fit the 16-bit value the BMS takes`;
   }
   return null;
@@ -552,22 +567,23 @@ export function canEncode(f: FieldSpec, v: number): number {
   return Math.round(v * (f.canScale ?? 1));
 }
 
-/** One BMS command: the protocol's header byte and the 16-bit value. */
-export type CanFrame = { cmd: number; value: number; key: ConfigKey };
+/** One BMS parameter write, in the shape the supplier's firmware parses. */
+export type BmsWrite = { parameterId: number; valueRaw: number; key: ConfigKey };
 
 /**
- * The CAN writes a set of settings turns into.
+ * The parameters the device will actually put on the bus.
  *
- * The conversion from what a person typed to what the wire carries happens
- * here, once, and the device is handed finished numbers. The alternative —
- * sending 2.45 and letting the firmware scale it — would put the same table
- * in two places, and the two drifting apart would write a protection limit
- * a hundred times wrong with nothing to catch it. Here the value we send is
- * the value we later compare against what the BMS reports back.
- *
- * Gateway settings have no CAN command and are left to the firmware's own
- * configuration handling.
+ * This mirrors isRemoteWritableBmsParameter in the supplier's firmware. A
+ * command outside it is refused there, so sending one gains nothing but a
+ * round trip and a failed request: 0x08 (auto-balance), 0x0C, 0x0E and 0x0F
+ * are not on their list. 0x07, the channel, is deliberately absent — it is
+ * not a parameter write and travels on its own topic with an expiry.
  */
+export const BMS_REMOTE_WRITABLE: ReadonlySet<number> = new Set([
+  0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0a, 0x0b, 0x11, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a,
+  0x1b,
+]);
+
 /**
  * The settings with every secret replaced by a marker.
  *
@@ -585,14 +601,48 @@ export function redactSecrets(settings: ConfigSettings): ConfigSettings {
   return out;
 }
 
-export function canFrames(settings: ConfigSettings): CanFrame[] {
-  const out: CanFrame[] = [];
+/**
+ * The BMS parameter writes a set of settings turns into.
+ *
+ * The conversion from what a person typed to what the wire carries happens
+ * here, once, and the device is handed finished counts. The alternative —
+ * sending 2.45 and letting the firmware scale it — would put the same table
+ * in two places, and the two drifting apart would write a protection limit
+ * a hundred times wrong with nothing to catch it. Here the value we send is
+ * the value we later compare against what the BMS reports back.
+ *
+ * 0x18 is the one signed parameter (-100..0 °C). It goes as a plain negative
+ * number: the firmware does the two's complement itself, and doing it here
+ * as well would send 65436 and be rejected as out of range.
+ *
+ * Gateway settings have no CAN command and are left to the firmware's own
+ * configuration handling, in a message of their own — the device refuses a
+ * request that mixes the two.
+ */
+export function bmsWrites(settings: ConfigSettings): BmsWrite[] {
+  const out: BmsWrite[] = [];
   for (const [k, v] of Object.entries(settings)) {
     const f = FIELD_BY_KEY[k as ConfigKey];
     if (!f?.canCommand || typeof v !== "number") continue;
-    out.push({ cmd: Number.parseInt(f.canCommand, 16), value: canEncode(f, v), key: f.key });
+    out.push({
+      parameterId: Number.parseInt(f.canCommand, 16),
+      valueRaw: canEncode(f, v),
+      key: f.key,
+    });
   }
   return out;
+}
+
+/** The writes the device will not accept, with the reason, for a 400. */
+export function unwritableParameters(writes: BmsWrite[]): string[] {
+  return writes
+    .filter((w) => !BMS_REMOTE_WRITABLE.has(w.parameterId))
+    .map(
+      (w) =>
+        `${w.key}: the firmware does not accept remote writes to command 0x${w.parameterId
+          .toString(16)
+          .padStart(2, "0")}`,
+    );
 }
 
 /**

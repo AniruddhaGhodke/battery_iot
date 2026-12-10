@@ -6,6 +6,7 @@ import { REPORTED_FOR_FIELD, type ReportedKey } from "@/lib/bms-setpoints";
 import type { ConfigRequestRow, ConfigurablePack, ControlRequested } from "@/lib/config-data";
 import { CONTROL_ACTIONS, CONTROL_MAX_CURRENT_A, type ControlValue } from "@/lib/pack-control";
 import {
+  BMS_REMOTE_WRITABLE,
   CONFIG_FIELDS,
   type ConfigKey,
   type ConfigSettings,
@@ -54,7 +55,12 @@ function Field({
   onToggle: (on: boolean) => void;
   onValue: (v: string) => void;
 }) {
-  const pending = !!f.pending;
+  // Either reason makes the field unsendable, and the badge below says
+  // which: ours (no scale confirmed) or the device's (not on the
+  // firmware's allow-list, so a write would be refused before it reached
+  // the bus).
+  const refused = !!f.canCommand && !BMS_REMOTE_WRITABLE.has(Number.parseInt(f.canCommand, 16));
+  const pending = !!f.pending || refused;
   return (
     <div
       className={`rounded-lg border p-3 ${pending ? "border-line/60 bg-surface-2/50" : "border-line bg-surface-2"}`}
@@ -77,7 +83,7 @@ function Field({
           )}
           {pending && (
             <span className="ml-2 rounded border border-warn/40 bg-warn-bg px-1.5 py-0.5 text-[10px] font-medium text-warn">
-              Awaiting firmware
+              {refused ? "Not writable on this firmware" : "Awaiting firmware"}
             </span>
           )}
           <span className="block text-xs text-ink-2">{f.help}</span>
@@ -319,6 +325,9 @@ export function Settings({ initial }: { initial: Payload }) {
 
   const addressable = pack?.topicSlug != null;
   const pendingCount = CONFIG_FIELDS.filter((f) => f.pending).length;
+  const refusedCount = CONFIG_FIELDS.filter(
+    (f) => f.canCommand && !BMS_REMOTE_WRITABLE.has(Number.parseInt(f.canCommand, 16)),
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -375,6 +384,18 @@ export function Settings({ initial }: { initial: Payload }) {
         <p className="mt-1 text-xs text-ink-3">
           Only ticked settings are sent. Anything left unticked is not touched on the device.
         </p>
+
+        {refusedCount > 0 && (
+          <p className="mt-3 rounded-lg border border-line bg-surface-2 p-3 text-xs text-ink-2">
+            <span className="font-medium text-ink">
+              {refusedCount} settings are shown but this firmware will not write them.
+            </span>{" "}
+            The BMS accepts these commands, but the supplier left them off the list the gateway is
+            allowed to forward, so a write is refused before it reaches the bus. They are still
+            listed because the BMS reports their current values, which is worth seeing. Changing
+            them needs either the BMS's own app or the supplier to widen that list.
+          </p>
+        )}
 
         {pendingCount > 0 && (
           <p className="mt-3 rounded-lg border border-line bg-surface-2 p-3 text-xs text-ink-2">
