@@ -21,6 +21,7 @@ import {
   fieldError,
   FIELD_BY_KEY,
   isFinal,
+  redactSecrets,
   sendableFields,
   staleAfterMs,
   validateSettings,
@@ -162,7 +163,13 @@ describe("staleAfterMs", () => {
 describe("parseAck", () => {
   it("reads the documented shape", () => {
     const a = parseAck({ device_id: "P1", request_id: 4, status: "accepted" });
-    assert.deepEqual(a, { deviceId: "P1", requestId: 4, accepted: true, error: null });
+    assert.deepEqual(a, {
+      deviceId: "P1",
+      requestId: 4,
+      accepted: true,
+      error: null,
+      provisional: false,
+    });
   });
 
   it("accepts the obvious variants and a string request id", () => {
@@ -348,8 +355,14 @@ describe("settable fields", () => {
 
   it("exposes every field now that the scales are confirmed", () => {
     const keys = sendableFields().map((f) => f.key);
-    assert.equal(keys.length, 22);
-    assert.deepEqual(keys.slice(0, 3), ["device_id", "can_baud_kbps", "telemetry_interval_ms"]);
+    assert.equal(keys.length, 24);
+    assert.deepEqual(keys.slice(0, 5), [
+      "device_id",
+      "wifi_ssid",
+      "wifi_password",
+      "can_baud_kbps",
+      "telemetry_interval_ms",
+    ]);
     assert.ok(keys.includes("bms_over_discharge_v"));
   });
 
@@ -1284,5 +1297,97 @@ describe("verification waits on evidence, not on a clock", () => {
     await settled();
     assert.equal(req.status, "timeout");
     assert.match(req.error ?? "", /too few to tell a refusal from a slow broadcast/);
+  });
+});
+
+describe("the Wi-Fi password is not ours to keep", () => {
+  it("never stores or logs it, but does send it", async () => {
+    const { m, published, log } = manager();
+    await m.submit("P1", { wifi_ssid: "Nath_Bsnl", wifi_password: "hunter2hunter2" }, "ameya");
+    await settled();
+
+    // The pack needs the real thing.
+    const body = JSON.parse(published[0].payload);
+    assert.equal(body.wifi_password, "hunter2hunter2");
+    assert.equal(body.wifi_ssid, "Nath_Bsnl");
+
+    // Nothing that outlives the request may carry it: not the row, not the
+    // log line. The SSID is fine — it is broadcast over the air anyway.
+    const persisted = JSON.stringify(log);
+    assert.equal(
+      /hunter2hunter2/.test(persisted),
+      false,
+      "the password reached the database",
+    );
+    assert.ok(/Nath_Bsnl/.test(persisted), "the SSID should still be recorded");
+  });
+
+  it("redacts it in the stored settings rather than dropping the field", () => {
+    const red = redactSecrets({ wifi_ssid: "Nath_Bsnl", wifi_password: "hunter2hunter2" });
+    assert.equal(red.wifi_password, "(not stored)");
+    assert.equal(red.wifi_ssid, "Nath_Bsnl");
+  });
+
+  it("holds the firmware's own length limits", () => {
+    assert.equal(validateSettings({ wifi_password: "short" }).ok, false, "WPA needs 8+");
+    assert.equal(validateSettings({ wifi_ssid: "" }).ok, false);
+    assert.equal(validateSettings({ wifi_ssid: "x".repeat(33) }).ok, false);
+    assert.equal(validateSettings({ wifi_ssid: "Nath_Bsnl" }).ok, true);
+    // Spaces are legal in an SSID and must not be rejected.
+    assert.equal(validateSettings({ wifi_ssid: "Nath BSNL 5G" }).ok, true);
+  });
+});
+
+describe("a change the pack has to go away and test", () => {
+  const ackTopic = "emspl/a7f3c2/pack1/config/ack";
+
+  it("waits for the second word rather than calling it applied", async () => {
+    const { m, silences } = manager();
+    const req = await m.submit("P1", { wifi_ssid: "New_Net", wifi_password: "password123" }, "ameya");
+    await settled();
+
+    // The pack must leave the current network to find out whether the new
+    // one works, so its first answer cannot be the final one.
+    m.handleAck(ackTopic, {
+      device_id: "P1",
+      status: "pending",
+      reason: "Testing new Wi-Fi credentials.",
+    });
+    await settled();
+    assert.equal(req.status, "restarting");
+    assert.ok(silences.length > 0, "telemetry will stop, so the offline alert must be held");
+
+    m.handleAck(ackTopic, {
+      device_id: "P1",
+      status: "accepted",
+      reason: "New Wi-Fi credentials connected successfully and were saved to NVS",
+    });
+    await settled();
+    assert.equal(req.status, "applied");
+  });
+
+  it("treats a rollback as the failure it is", async () => {
+    const { m } = manager();
+    const req = await m.submit("P1", { wifi_ssid: "Typo_Net", wifi_password: "password123" }, "ameya");
+    await settled();
+    m.handleAck(ackTopic, { device_id: "P1", status: "pending" });
+    await settled();
+    m.handleAck(ackTopic, {
+      device_id: "P1",
+      status: "rejected_rolled_back",
+      reason: "New credentials failed; previous credentials restored",
+    });
+    await settled();
+    assert.equal(req.status, "rejected");
+    assert.match(req.error ?? "", /previous credentials restored/);
+  });
+
+  it("does not start a second change while one is being tested", async () => {
+    const { m } = manager();
+    const req = await m.submit("P1", { wifi_ssid: "A_Net", wifi_password: "password123" }, "ameya");
+    await settled();
+    m.handleAck(ackTopic, { device_id: "P1", status: "busy", reason: "Another change is in progress" });
+    await settled();
+    assert.equal(req.status, "rejected");
   });
 });

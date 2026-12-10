@@ -28,6 +28,8 @@
 export type ConfigKey =
   // gateway
   | "device_id"
+  | "wifi_ssid"
+  | "wifi_password"
   | "can_baud_kbps"
   | "telemetry_interval_ms"
   // BMS protection setpoints
@@ -94,6 +96,16 @@ type Common = {
   canScale?: number;
   /** Firmware does not forward this yet, so it cannot be sent. */
   pending?: boolean;
+  /**
+   * Never store or log the value, and never show it back.
+   *
+   * A Wi-Fi password is sent so the device can use it and is then the
+   * device's business, not ours. Keeping a copy in config_requests would
+   * put it in every query, log line and backup of this database, for no
+   * benefit — nothing here ever needs to read it again. The firmware takes
+   * the same view and says so: "Password is not logged."
+   */
+  secret?: boolean;
 };
 
 export type FieldSpec = Common &
@@ -121,6 +133,35 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     group: "gateway",
     target: "gateway",
     restarts: false,
+  },
+  {
+    key: "wifi_ssid",
+    kind: "text",
+    // 1..32 bytes is the 802.11 limit; the firmware stores 33 with the
+    // terminator. Spaces are legal in an SSID, so only the length is checked.
+    pattern: /^.{1,32}$/,
+    maxLength: 32,
+    placeholder: "Nath_Bsnl",
+    label: "Wi-Fi network",
+    unit: "",
+    help: "Case-sensitive, exactly as the router broadcasts it. A wrong name here does not brick the pack — it falls back to the mobile network — but it does mean it stays on mobile data until corrected.",
+    group: "gateway",
+    target: "gateway",
+    restarts: false,
+  },
+  {
+    key: "wifi_password",
+    kind: "text",
+    pattern: /^.{8,63}$/,
+    maxLength: 63,
+    placeholder: "the network's password",
+    label: "Wi-Fi password",
+    unit: "",
+    help: "Sent to the pack and not kept here. The pack tries the new network and only commits it once both Wi-Fi and the broker reconnect; if either fails it reverts to the credentials it had.",
+    group: "gateway",
+    target: "gateway",
+    restarts: false,
+    secret: true,
   },
   {
     key: "can_baud_kbps",
@@ -527,6 +568,23 @@ export type CanFrame = { cmd: number; value: number; key: ConfigKey };
  * Gateway settings have no CAN command and are left to the firmware's own
  * configuration handling.
  */
+/**
+ * The settings with every secret replaced by a marker.
+ *
+ * Used for anything that outlives the request: the row in the database,
+ * the log line, the history on /settings. The real value goes to the pack
+ * and nowhere else. Storing a Wi-Fi password would put it in every query,
+ * log and backup of this database to no purpose, since nothing here ever
+ * reads it back.
+ */
+export function redactSecrets(settings: ConfigSettings): ConfigSettings {
+  const out: ConfigSettings = {};
+  for (const [k, v] of Object.entries(settings)) {
+    out[k as ConfigKey] = FIELD_BY_KEY[k as ConfigKey]?.secret ? "(not stored)" : v;
+  }
+  return out;
+}
+
 export function canFrames(settings: ConfigSettings): CanFrame[] {
   const out: CanFrame[] = [];
   for (const [k, v] of Object.entries(settings)) {

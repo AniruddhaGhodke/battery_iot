@@ -128,7 +128,11 @@ function Field({
             </select>
           ) : f.kind === "text" ? (
             <input
-              type="text"
+              // A secret is masked on screen and kept out of autofill and
+              // spellcheck. It is not stored anywhere after the request, so
+              // there is nothing to show back: the box starts empty each time.
+              type={f.secret ? "password" : "text"}
+              autoComplete={f.secret ? "new-password" : "off"}
               maxLength={f.maxLength}
               value={value}
               onChange={(e) => onValue(e.target.value)}

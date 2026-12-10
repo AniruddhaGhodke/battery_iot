@@ -26,6 +26,7 @@ import {
   canFrames,
   type ConfigSettings,
   FIELD_BY_KEY,
+  redactSecrets,
   isFinal,
   RESTART_GRACE_MS,
   type RequestStatus,
@@ -195,10 +196,34 @@ export type ParsedAck = {
   /** true accepted, false rejected, null the device did not say. */
   accepted: boolean | null;
   error: string | null;
+  /** Heard, but still working on it: another acknowledgement is coming. */
+  provisional: boolean;
 };
 
 const ACCEPTED = new Set(["accepted", "applied", "ok", "success", "done"]);
-const REJECTED = new Set(["rejected", "failed", "error", "invalid", "refused"]);
+const REJECTED = new Set([
+  "rejected",
+  "failed",
+  "error",
+  "invalid",
+  "refused",
+  // The pack tried new Wi-Fi credentials, could not reach the network or the
+  // broker on them, and put the old ones back. A failure, and a safe one.
+  "rejected_rolled_back",
+  // Another credential change is already being tested.
+  "busy",
+]);
+
+/**
+ * Acknowledged, but not finished.
+ *
+ * A Wi-Fi credential change answers "pending" and only confirms once the
+ * pack has reconnected on the new network — it has to leave the old one to
+ * find out, so the answer arrives over a connection that does not exist
+ * yet. Treating this as acceptance would call a change applied that may
+ * still roll back; treating it as silence would time out mid-test.
+ */
+const PROVISIONAL = new Set(["pending", "testing", "in_progress"]);
 
 /**
  * Reads an acknowledgement. Lenient on purpose: the firmware is not written
@@ -206,7 +231,13 @@ const REJECTED = new Set(["rejected", "failed", "error", "invalid", "refused"]);
  * rather than silently dropping an ack that says the right thing differently.
  */
 export function parseAck(doc: unknown): ParsedAck {
-  const out: ParsedAck = { deviceId: null, requestId: null, accepted: null, error: null };
+  const out: ParsedAck = {
+    deviceId: null,
+    requestId: null,
+    accepted: null,
+    error: null,
+    provisional: false,
+  };
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) return out;
   const d = doc as Record<string, unknown>;
 
@@ -220,7 +251,8 @@ export function parseAck(doc: unknown): ParsedAck {
   const raw = d.status ?? d.result ?? d.state;
   if (typeof raw === "string") {
     const s = raw.trim().toLowerCase();
-    if (ACCEPTED.has(s)) out.accepted = true;
+    if (PROVISIONAL.has(s)) out.provisional = true;
+    else if (ACCEPTED.has(s)) out.accepted = true;
     else if (REJECTED.has(s)) out.accepted = false;
   }
   if (out.accepted === null) {
@@ -542,7 +574,7 @@ export class ConfigManager {
         pack_id: target.packId,
         device_id: deviceId,
         kind: "config",
-        requested: this.sql.json(v.settings as never),
+        requested: this.sql.json(redactSecrets(v.settings) as never),
         status: "pending",
         requested_by: requestedBy,
         requested_at: new Date(now),
@@ -593,7 +625,17 @@ export class ConfigManager {
       if (err) void this.finish(id, "failed", `publish failed: ${err.message}`);
       else void this.markSent(id);
     });
-    console.log(`[config] #${id} ${deviceId} -> ${topic} ${body}`);
+    // Logged from the redacted copy, not from `body`: the published message
+    // carries the real Wi-Fi password and this line would otherwise put it
+    // in the container logs, where it would outlive the request by weeks.
+    console.log(
+      `[config] #${id} ${deviceId} -> ${topic} ` +
+        JSON.stringify({
+          target_uid: target.uid,
+          ...redactSecrets(v.settings),
+          ...(frames.length ? { bms_can: frames.map((f) => ({ cmd: f.cmd, value: f.value })) } : {}),
+        }),
+    );
     return req;
   }
 
@@ -692,6 +734,24 @@ export class ConfigManager {
 
     if (ack.accepted === false) {
       void this.finish(req.id, "rejected", ack.error ?? "the device rejected the settings", doc);
+      return;
+    }
+
+    if (ack.provisional) {
+      // Wait for the second word. The pack is off testing the new network
+      // and will say how it went; telemetry stops while it does, so the
+      // offline alert is held off too.
+      req.status = "restarting";
+      const until = Date.now() + this.opts.restartGraceMs;
+      this.deps.expectSilence(req.deviceId, until);
+      void this.persist(
+        req.id,
+        { status: "restarting", acked_at: new Date(req.ackedAt), ack: this.sql.json(doc as never) },
+        ["pending", "sent"],
+      );
+      console.log(
+        `[config] #${req.id} ${req.deviceId} is testing the change and will report back: ${ack.error ?? "no detail"}`,
+      );
       return;
     }
     // Accepted, or the device did not say — treat silence as acceptance but

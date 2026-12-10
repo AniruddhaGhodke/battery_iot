@@ -200,6 +200,33 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `CONTROL_VERIFY_TIMEOUT_S` | 30 | How long a channel switch waits for the pack to report the new state |
 | `CONFIG_VERIFY_READINGS` | 2 | Reports the pack must make, still disagreeing, before a write counts as refused rather than unproven |
 
+### Changing a pack's Wi-Fi
+
+`wifi_ssid` and `wifi_password` are ordinary settings on /settings, sent on
+the same `config/set` topic. The firmware does the careful part: it keeps the
+old credentials, tries the new ones, and only writes them to NVS once both
+Wi-Fi **and** the broker reconnect. If either fails it goes back to what
+worked and says `rejected_rolled_back`.
+
+That means the acknowledgement arrives in two parts. First `pending` — the
+pack is about to leave the network it is talking to us on, so it cannot
+answer properly yet; ingest records that as `restarting` and holds off the
+offline alert. Then `accepted`, `failed` or `rejected_rolled_back` once it
+knows. Treating the first as success would report a change that may still
+roll back.
+
+**The password is not kept.** It goes in the published message and nowhere
+else: `redactSecrets` replaces it with `(not stored)` in the database row and
+in the log line, so it is not in any query, backup or container log. Nothing
+here ever needs to read it back, and the firmware takes the same view —
+"Password is not logged."
+
+Two limits worth knowing. The firmware accepts a credential change **only
+over Wi-Fi**, not over the mobile fallback, so a pack that is on cellular
+because its Wi-Fi is wrong cannot be corrected remotely — which is backwards,
+since the cellular link is exactly what survives a wrong SSID. And SSIDs are
+case-sensitive: `Nath_Bsnl` and `NATH_BSNL` are different networks.
+
 ### Giving up on a request
 
 "Stop waiting" on /settings closes an open request and frees the pack for
