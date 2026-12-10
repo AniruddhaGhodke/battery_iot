@@ -15,8 +15,9 @@ import {
   validateControl,
 } from "../lib/pack-control.ts";
 import {
-  canEncode,
+  BMS_REMOTE_WRITABLE,
   bmsWrites,
+  canEncode,
   CONFIG_FIELDS,
   fieldError,
   FIELD_BY_KEY,
@@ -354,9 +355,12 @@ describe("settable fields", () => {
     assert.equal(v.ok, false);
   });
 
-  it("exposes every field now that the scales are confirmed", () => {
+  it("exposes every field whose scale is confirmed", () => {
     const keys = sendableFields().map((f) => f.key);
-    assert.equal(keys.length, 24);
+    // 24 less the low-temperature limit, which is held back until its
+    // encoding is settled — the pack reports 60 for it.
+    assert.equal(keys.length, 23);
+    assert.equal(keys.includes("bms_low_temperature_c"), false);
     assert.deepEqual(keys.slice(0, 5), [
       "device_id",
       "wifi_ssid",
@@ -814,10 +818,16 @@ describe("BMS setpoint units", () => {
     assert.notEqual(fieldError(FIELD_BY_KEY.bms_capacity_ah, 9_000), null);
   });
 
-  it("sends every BMS field now that a live pack has confirmed the scales", () => {
+  it("sends every BMS field whose scale a live pack has confirmed", () => {
     const bms = CONFIG_FIELDS.filter((f) => f.target === "bms");
     assert.equal(bms.length, 19);
-    assert.equal(bms.some((f) => f.pending), false);
+    // One exception, and only one: the low-temperature limit, which the
+    // pack reports as 60 — a value that fits neither reading of the
+    // protocol's -100..0.
+    assert.deepEqual(
+      bms.filter((f) => f.pending).map((f) => f.key),
+      ["bms_low_temperature_c"],
+    );
     assert.equal(validateSettings({ bms_over_discharge_v: 2.3 }).ok, true);
   });
 
@@ -913,19 +923,14 @@ describe("writing a setpoint to the BMS", () => {
     }
   });
 
-  it("sends a sub-zero temperature as a signed number", async () => {
+  it("would send a sub-zero temperature as a signed number", () => {
     // 0x18 is the one signed parameter. The firmware does the two's
     // complement itself; doing it here as well would send 65436 and be
-    // refused as out of range.
-    const { m, published } = manager();
-    await m.submit("P1", { bms_low_temperature_c: -20 }, "ameya");
-    await settled();
-    assert.deepEqual(JSON.parse(published[0].payload), {
-      target_uid: "AABBCCDDEEFF",
-      bms_parameter_id: 0x18,
-      value_raw: -20,
-      confirm_bms_write: "CONFIRM_BMS_PARAMETER_WRITE",
-    });
+    // refused as out of range. The field is held back for now, so this
+    // checks the encoding rather than a publish.
+    const f = FIELD_BY_KEY.bms_low_temperature_c;
+    assert.equal(canEncode(f, -20), -20);
+    assert.equal(BMS_REMOTE_WRITABLE.has(0x18), true);
   });
 
   it("names the parameter the device refused", async () => {
@@ -1481,14 +1486,24 @@ describe("a change the pack has to go away and test", () => {
 });
 
 describe("the low-temperature limit, which is signed", () => {
-  it("accepts a value below zero", () => {
+  // The field itself is held back (the pack reports 60 for it, which fits
+  // neither sign), so validateSettings refuses it outright. The range
+  // logic is still tested, because it is what will run the day the
+  // encoding is confirmed and the field is let out.
+  const low = FIELD_BY_KEY.bms_low_temperature_c;
+
+  it("is not sendable while its encoding is unconfirmed", () => {
     const v = validateSettings({ bms_low_temperature_c: -20 });
-    assert.ok(v.ok, v.ok ? "" : v.errors.join(" "));
+    assert.equal(v.ok, false);
+  });
+
+  it("allows a value below zero once the field is let out", () => {
+    assert.equal(fieldError(low, -20), null);
   });
 
   it("still refuses one outside the protocol's range", () => {
-    assert.equal(validateSettings({ bms_low_temperature_c: -120 }).ok, false);
-    assert.equal(validateSettings({ bms_low_temperature_c: 5 }).ok, false);
+    assert.ok(fieldError(low, -120));
+    assert.ok(fieldError(low, 5));
   });
 
   it("keeps every other parameter unsigned", () => {

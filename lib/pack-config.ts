@@ -271,12 +271,17 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     min: -100,
     max: 0,
     step: 1,
-    // Scale and sign unconfirmed: the protocol says -100 to 0, and the BMS's
-    // app displays this one as a positive whole number. Until a pack shows
-    // what it puts on the wire, this stays as it reads.
+    // Scale and sign unconfirmed, and now actively contradicted: pack
+    // 7823ADD5D8C4 reports 60 for this parameter. That is not a signed
+    // low-temperature limit — neither +60 nor -60 °C is one — so it is
+    // more likely 6.0 °C at scale 10, or an offset encoding. Sending our
+    // -100..0 reading of it would write something nobody intended to a
+    // charge-cutoff protection, so it stays unsendable until a pack is
+    // seen agreeing with the BMS app on one interpretation.
+    pending: true,
     label: "Low-temperature limit",
     unit: "°C",
-    help: "Charging LFP below 0 °C plates lithium. The protocol allows −100 to 0, but the BMS app displays it unsigned — how it is encoded is still unconfirmed.",
+    help: "Charging LFP below 0 °C plates lithium. The protocol allows −100 to 0, but this pack reports 60 for it, which fits neither sign — the encoding has to be confirmed against the BMS app before it can be written.",
     group: "protection",
     target: "bms",
     canCommand: "0x18",

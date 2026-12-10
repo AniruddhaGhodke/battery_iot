@@ -647,10 +647,12 @@ Two things the protocol document still does not settle:
 1. **Are the voltage setpoints per cell or per pack?** The fields above assume
    per cell, which is how a BMS protects cells, and the read-back agrees for
    `0x01`, `0x05`, `0x0A` and `0x0B` on the packs seen so far. `0x18` (low
-   temperature) has never been confirmed either way, though its encoding is
-   now known: the firmware takes a signed −100..0 and does the two's
-   complement itself. Until a pack is seen reporting it back, treat the
-   scale as unverified.
+   temperature) is now known to disagree: pack `7823ADD5D8C4` reports **60**
+   for it, which is neither +60 °C nor −60 °C as a low-temperature limit. It
+   is more likely 6.0 °C at scale 10, or an offset encoding. The firmware
+   takes a signed −100..0 and does the two's complement itself, so the write
+   path is ready, but the field stays unsendable until the BMS app and a
+   read-back agree on one interpretation.
 2. **`0x08` is encoded backwards from everything else.** Auto-balance uses
    `0x0002` for on and `0x0001` for off, while `0x07`, `0x0C`, `0x0D` and
    `0x15` all use `0x0001` for on. `lib/pack-config.ts` keeps the inversion.
