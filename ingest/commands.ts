@@ -88,6 +88,16 @@ export type ConfigRequest = {
    * it put the frame on the bus.
    */
   expectChannel: boolean | null;
+  /**
+   * Readings seen from the pack since it acknowledged.
+   *
+   * Verification waits on evidence, not on a clock. A pack reporting once a
+   * minute cannot disprove anything inside thirty seconds, and judging it
+   * on elapsed time made success depend on where the command landed in the
+   * reporting cycle — the same switch passing or failing by luck. The
+   * timeouts below are now only a ceiling for a pack that has gone quiet.
+   */
+  readingsSinceAck: number;
   /** The last setpoints the pack broadcast while we were verifying. */
   lastReported?: ReportedSetpoints;
   status: RequestStatus;
@@ -135,6 +145,12 @@ export type CommandOptions = {
    * user is watching should not sit "waiting" for two minutes.
    */
   controlVerifyTimeoutMs: number;
+  /**
+   * How many times the pack must report, after acknowledging, before a
+   * disagreement counts as a refusal. Two: one broadcast may have been
+   * composed before our write landed.
+   */
+  verifyReadings: number;
 };
 
 /** What the manager needs from the rest of ingest. */
@@ -375,6 +391,7 @@ export class ConfigManager {
       kind: "ota",
       settings: {},
       expectChannel: null,
+      readingsSinceAck: 0,
       expect: [],
       firmware: { id: image.id, version: image.version, sha256: image.sha256 },
       status: "pending",
@@ -543,6 +560,7 @@ export class ConfigManager {
         .filter((f) => isVerifiable(f.key))
         .map((f) => ({ key: f.key, reported: REPORTED_FOR_FIELD[f.key], value: f.value })),
       expectChannel: null,
+      readingsSinceAck: 0,
       status: "pending",
       restarts: v.restarts,
       requestedAt: now,
@@ -625,6 +643,7 @@ export class ConfigManager {
       firmware: null,
       expect: [],
       expectChannel: v.value === "on",
+      readingsSinceAck: 0,
       status: "pending",
       restarts: false,
       requestedAt: now,
@@ -743,14 +762,26 @@ export class ConfigManager {
       if (r.deviceId !== deviceId) continue;
       if (r.status === "verifying" && r.expectChannel !== null) {
         if (channelClosed === undefined || channelClosed === null) continue;
+        r.readingsSinceAck++;
         if (channelClosed === r.expectChannel) {
           void this.finish(r.id, "applied", null, r.ack);
+        } else if (r.readingsSinceAck >= this.opts.verifyReadings) {
+          // Reported this many times and still disagreeing: that is the
+          // BMS declining, not the server being impatient.
+          void this.finish(
+            r.id,
+            "rejected",
+            `the gateway sent the command, but the pack has reported ${r.readingsSinceAck} times since and still says its channel is ` +
+              `${channelClosed ? "closed" : "open"}. The BMS will not switch while a protection is latched — check the alerts for what is still raised`,
+            r.ack,
+          );
         }
         continue;
       }
       if (r.status === "verifying") {
         if (!setpoints) continue; // nothing to check against yet
         r.lastReported = setpoints;
+        r.readingsSinceAck++;
         // Only a match ends the wait. A broadcast that still shows the old
         // value proves nothing on its own: the BMS may not have applied it
         // yet, or the frame may have been composed before our write landed.
@@ -820,18 +851,33 @@ export class ConfigManager {
         if (r.ackedAt !== null && now - r.ackedAt >= this.opts.controlVerifyTimeoutMs) {
           void this.finish(
             r.id,
-            "rejected",
-            r.expectChannel
-              ? "the gateway sent the command, but the pack still reports its channel open. The BMS will not close it while a protection is latched — check the alerts for what is still raised"
-              : "the gateway sent the command, but the pack still reports its channel closed",
+            // Without a broadcast to judge by, this is silence, not a
+            // refusal. Saying "the BMS will not close it" here blamed the
+            // battery for the server being impatient.
+            r.readingsSinceAck > 0 ? "rejected" : "timeout",
+            r.readingsSinceAck > 0
+              ? `the gateway sent the command, but the pack has reported ${r.readingsSinceAck} time(s) since and still disagrees`
+              : "the gateway sent the command, but the pack has not reported since, so there is no way to tell whether the channel moved",
             r.ack,
           );
         }
       } else if (r.status === "verifying") {
+        // Elapsed time alone is not a verdict: a pack reporting once a
+        // minute may simply not have spoken yet. Call it rejected only once
+        // it has reported and still disagrees; otherwise it is a timeout.
+        const heardEnough = r.readingsSinceAck >= this.opts.verifyReadings;
         if (r.ackedAt !== null && now - r.ackedAt >= this.opts.verifyTimeoutMs) {
-          // Time is up, so a mismatch is now a verdict rather than a guess.
           const wrong = r.lastReported ? this.mismatches(r, r.lastReported) : [];
-          if (wrong.length) {
+          if (wrong.length && !heardEnough) {
+            // Heard from, but not enough to separate a refusal from a
+            // broadcast composed before the write landed.
+            void this.finish(
+              r.id,
+              "timeout",
+              `the pack has reported ${r.readingsSinceAck} time(s) since, still showing ${wrong.join(", ")} — too few to tell a refusal from a slow broadcast`,
+              r.ack,
+            );
+          } else if (wrong.length) {
             void this.finish(
               r.id,
               "rejected",

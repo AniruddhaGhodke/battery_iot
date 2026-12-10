@@ -81,6 +81,7 @@ export const config = {
     otaRestartGraceMs: int(process.env.OTA_RESTART_GRACE_MIN, 5) * 60_000,
     verifyTimeoutMs: int(process.env.CONFIG_VERIFY_TIMEOUT_S, 120) * 1000,
     controlVerifyTimeoutMs: int(process.env.CONTROL_VERIFY_TIMEOUT_S, 30) * 1000,
+    verifyReadings: int(process.env.CONFIG_VERIFY_READINGS, 2),
   },
 
   statusPort: int(process.env.STATUS_PORT, 3101),

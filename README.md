@@ -198,6 +198,7 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `CONFIG_RESTART_GRACE_S` | 120 | How long telemetry may take to return after an acknowledged restart |
 | `CONFIG_VERIFY_TIMEOUT_S` | 120 | How long a BMS setpoint write waits for the pack to broadcast the new value back |
 | `CONTROL_VERIFY_TIMEOUT_S` | 30 | How long a channel switch waits for the pack to report the new state |
+| `CONFIG_VERIFY_READINGS` | 2 | Reports the pack must make, still disagreeing, before a write counts as refused rather than unproven |
 
 ### Giving up on a request
 
@@ -616,7 +617,13 @@ From there ingest watches `bms_setpoints_raw` on every reading from that pack:
 
 - every expected field reports the value that was sent → `applied`
 - a mismatch → **nothing yet**, because the pack may still be broadcasting the
-  old value from before the write
+  old value from before the write. A refusal is declared only once the pack
+  has reported `CONFIG_VERIFY_READINGS` (2) times and still disagrees —
+  elapsed time is not evidence. A pack reporting once a minute cannot
+  disprove anything inside a thirty-second window, and judging it on the
+  clock made the same command pass or fail depending on where it landed in
+  the reporting cycle, then blame the BMS for a latched protection that was
+  never there
 - still mismatched after `CONFIG_VERIFY_TIMEOUT_S` (120 s) → `rejected`, naming
   each field and the raw count it is still reporting ("the BMS is still
   reporting `over_discharge_protection=290 not 310`. It did not take the

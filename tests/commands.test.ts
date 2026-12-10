@@ -42,6 +42,7 @@ const OPTS = {
   otaRestartGraceMs: 300_000,
   verifyTimeoutMs: 120_000,
   controlVerifyTimeoutMs: 30_000,
+  verifyReadings: 2,
 };
 
 const IMAGE = {
@@ -913,6 +914,9 @@ describe("writing a setpoint to the BMS", () => {
     await settled();
     m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
     await settled();
+    // Twice: one broadcast may predate the write, so a single mismatch is
+    // not evidence. Two is.
+    m.onTelemetry("P1", null, sp());
     m.onTelemetry("P1", null, sp());
     m.tick(Date.now() + OPTS.verifyTimeoutMs + 1000);
     await settled();
@@ -948,6 +952,8 @@ describe("writing a setpoint to the BMS", () => {
     m.onTelemetry("P1", null, sp({ over_discharge: 250 }));
     await settled();
     assert.equal(req.status, "verifying");
+    m.onTelemetry("P1", null, sp({ over_discharge: 250 }));
+    await settled();
     m.tick(Date.now() + OPTS.verifyTimeoutMs + 1000);
     await settled();
     assert.equal(req.status, "rejected");
@@ -1126,10 +1132,10 @@ describe("channel control, end to end", () => {
     m.handleAck(ackTopic, { device_id: "P1", status: "accepted" });
     await settled();
     m.onTelemetry("P1", null, null, false);
-    m.tick(Date.now() + OPTS.controlVerifyTimeoutMs + 1000);
+    m.onTelemetry("P1", null, null, false);
     await settled();
     assert.equal(req.status, "rejected");
-    assert.match(req.error ?? "", /still reports its channel open/);
+    assert.match(req.error ?? "", /still says its channel is open/);
     assert.match(req.error ?? "", /protection is latched/);
   });
 
@@ -1229,5 +1235,54 @@ describe("giving up on a request", () => {
     await settled();
     await m.cancel(req.id, "ameya");
     assert.equal(m.stats.failed, before, "a person giving up is not the device failing");
+  });
+});
+
+describe("verification waits on evidence, not on a clock", () => {
+  /** The pack's reported setpoints, with overrides. */
+  const sp = (over: Record<string, number> = {}) => ({
+    over_discharge: 245,
+    over_temperature: 450,
+    ...over,
+  });
+
+  // The bug this guards: a pack reporting once a minute cannot disprove
+  // anything inside the thirty-second control window, so whether a switch
+  // "worked" came down to where it landed in the reporting cycle — the
+  // same command passing and failing minutes apart, and the failure
+  // blaming the BMS for a latched protection that did not exist.
+  const ackTopic = "emspl/a7f3c2/pack1/config/ack";
+
+  it("does not call a channel switch refused when the pack has not reported", async () => {
+    const { m } = manager();
+    const req = await m.submitControl("P1", "channel", "on", "ameya");
+    await settled();
+    m.handleAck(ackTopic, { device_id: "P1", status: "accepted" });
+    await settled();
+    // Slow pack: nothing at all before the window expires.
+    m.tick(Date.now() + OPTS.controlVerifyTimeoutMs + 1000);
+    await settled();
+    assert.equal(req.status, "timeout", "silence is not a refusal");
+    assert.match(req.error ?? "", /has not reported since/);
+    assert.equal(
+      /protection is latched/.test(req.error ?? ""),
+      false,
+      "must not assert a cause it has no evidence for",
+    );
+  });
+
+  it("does not call a setpoint refused on a single stale-looking broadcast", async () => {
+    const { m } = manager();
+    const req = await m.submit("P1", { bms_over_discharge_v: 2.9 }, "ameya");
+    await settled();
+    m.handleAck(ackTopic, { device_id: "P1", status: "accepted" });
+    await settled();
+    // One broadcast, still the old value — it may have been composed
+    // before the write landed.
+    m.onTelemetry("P1", null, sp());
+    m.tick(Date.now() + OPTS.verifyTimeoutMs + 1000);
+    await settled();
+    assert.equal(req.status, "timeout");
+    assert.match(req.error ?? "", /too few to tell a refusal from a slow broadcast/);
   });
 });
