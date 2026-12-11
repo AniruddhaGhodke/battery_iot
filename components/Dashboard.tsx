@@ -4,7 +4,7 @@ import Image from "next/image";
 import { useCallback, useEffect, useState } from "react";
 import type { History, PackDetail, PackSummary, Point } from "@/lib/data";
 import type { Status } from "@/lib/ingest-status";
-import { ago, fmt, skew } from "@/lib/format";
+import { ago, currentStage, fmt, skew } from "@/lib/format";
 import { StatCard } from "./StatCard";
 import { Sparkline } from "./Sparkline";
 import { CellBars } from "./CellBars";
@@ -238,7 +238,12 @@ export default function Dashboard() {
             <StatCard
               label="Current"
               value={fmt(r.current, 1, "A")}
-              sub={r.current === null ? undefined : r.current > 0.2 ? "charging" : r.current < -0.2 ? "discharging" : "idle"}
+              // Ordered the way the number line runs: discharge is
+              // negative, charge is positive, idle sits between them.
+              stages={{
+                labels: ["discharging", "idle", "charging"],
+                active: currentStage(r.current),
+              }}
             />
             <StatCard label="Power" value={fmt(r.power, 0, "W")} sub="V × I" />
             <StatCard label="State of charge" value={fmt(r.soc, 1, "%")} sub={r.remainingAh === null ? undefined : `${fmt(r.remainingAh, 1, "Ah")} remaining`} />

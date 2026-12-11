@@ -20,3 +20,24 @@ export function skew(s: number | null): string {
   if (a < 3600) return `${Math.round(a / 60)} min ${dir}`;
   return `${(a / 3600).toFixed(1)} h ${dir}`;
 }
+
+/** What a pack is doing right now, by the sign of its current. */
+export type CurrentStage = "discharging" | "idle" | "charging";
+
+/**
+ * The dead band around zero, in amps.
+ *
+ * A hall sensor reads a little off zero even with nothing flowing, and a
+ * pack sitting idle would otherwise flicker between charging and
+ * discharging every few seconds. 0.2 A is below anything that matters on
+ * a 100 Ah pack and comfortably above the noise we have seen.
+ */
+export const IDLE_BAND_A = 0.2;
+
+/** Positive current is charge, negative is discharge, as the BMS reports it. */
+export function currentStage(amps: number | null | undefined): CurrentStage | null {
+  if (amps === null || amps === undefined || !Number.isFinite(amps)) return null;
+  if (amps > IDLE_BAND_A) return "charging";
+  if (amps < -IDLE_BAND_A) return "discharging";
+  return "idle";
+}
