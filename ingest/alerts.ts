@@ -636,10 +636,22 @@ export class AlertEngine {
       const silentFor = now - (seen ?? this.startedAt);
       const until = this.expectedSilence.get(pack);
       if (until !== undefined && now >= until) this.expectedSilence.delete(pack);
+      const restarting = until !== undefined && now < until;
       // Restored "offline" stays raised until the pack actually sends.
-      const offline =
-        !(until !== undefined && now < until) &&
-        (this.restored.has(key) || silentFor >= this.opts.offlineMs);
+      const silent = this.restored.has(key) || silentFor >= this.opts.offlineMs;
+      // Asking a pack to restart stops a NEW offline alert being raised
+      // for the minute or two it is away. It must not clear one that is
+      // already raised: a pack that went quiet on its own hours ago is
+      // still quiet, and an OTA sent to investigate it is not news that
+      // it came back. Doing that announced "Data resumed" about a pack
+      // that had sent nothing for five and a half hours, which is a
+      // worse failure than the silence it was reporting.
+      //
+      // Only a reading clears this now — observe() is the one place that
+      // moves lastSeen — so the "resumed" wording is true whenever it
+      // appears.
+      const alreadyRaised = this.states.get(key)?.truth === true;
+      const offline = silent && (!restarting || alreadyRaised);
       const last = seen ?? this.startedAt;
       this.setTruth(pack, "offline", offline, seen === undefined ? `No data since ingest started at ${clock(last)}.` : `No data since ${clock(last)}.`, now);
     }

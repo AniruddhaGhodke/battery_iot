@@ -823,3 +823,62 @@ describe("setpoint integrity", () => {
     assert.deepEqual(ev.filter((x) => x.condition === "setpoint:changed"), []);
   });
 });
+
+describe("a restart we asked for, while the pack is already silent", () => {
+  /** Ticks without feeding any reading, as a silent pack produces. */
+  function idle(e: AlertEngine, from: number, to: number, step = 30 * S) {
+    const out = [];
+    for (let t = from; t < to; t += step) out.push(...e.tick(t, ["P1"], OK));
+    return out;
+  }
+
+  it("keeps the offline alert raised through the restart grace", () => {
+    // What happened to jalgav2 on 11 December: it went quiet at 11:25,
+    // offline was raised, and an OTA sent five hours later to investigate
+    // announced "Data resumed" — about a pack that had sent nothing at
+    // all. A false all-clear is worse than the silence it reported.
+    const e = new AlertEngine(OPTS, T0);
+    e.observe(reading(T0), T0);
+
+    const raised = idle(e, T0 + S, T0 + 30 * MIN);
+    assert.equal(raised.filter((x) => x.condition === "offline" && x.kind === "raised").length, 1);
+
+    // Now we send it an OTA, which grants it two minutes of silence.
+    const at = T0 + 30 * MIN;
+    e.expectSilence("P1", at + 2 * MIN);
+    const during = idle(e, at, at + 2 * MIN, 10 * S);
+    assert.deepEqual(
+      during.filter((x) => x.condition === "offline"),
+      [],
+      "a restart we asked for is not evidence the pack came back",
+    );
+    assert.deepEqual(
+      e.active().map((a) => a.condition),
+      ["offline"],
+      "it is still offline, because it is still silent",
+    );
+  });
+
+  it("still suppresses a new offline alert while a healthy pack restarts", () => {
+    // The original purpose, which has to keep working: a pack that was
+    // fine and is away for a minute because we asked should not alert.
+    const e = new AlertEngine(OPTS, T0);
+    e.observe(reading(T0), T0);
+    const at = T0 + MIN;
+    e.expectSilence("P1", at + 30 * MIN);
+    const ev = idle(e, at, at + 25 * MIN);
+    assert.deepEqual(ev.filter((x) => x.condition === "offline"), []);
+  });
+
+  it("clears only when a reading actually arrives", () => {
+    const e = new AlertEngine(OPTS, T0);
+    e.observe(reading(T0), T0);
+    idle(e, T0 + S, T0 + 30 * MIN);
+
+    const back = T0 + 30 * MIN;
+    const ev = [...e.observe(reading(back), back), ...e.tick(back, ["P1"], OK)];
+    const cleared = ev.filter((x) => x.condition === "offline" && x.kind === "cleared");
+    assert.equal(cleared.length, 1);
+    assert.deepEqual(e.active(), []);
+  });
+});
