@@ -253,6 +253,20 @@ Generate the hash on the droplet:
 docker compose run --rm --no-deps --entrypoint caddy caddy hash-password
 ```
 
+**Quote the hash in `.env`, with single quotes:**
+
+```
+COMMISSION_AUTH_HASH='$2a$14$...'
+```
+
+A bcrypt hash is full of `$`, and compose interpolates `$` in an env file.
+Unquoted, `$2a$14$gU2U6...` becomes an empty variable named `gU2U6` and Caddy
+receives a hash with holes in it. Nothing fails loudly — compose prints a
+`variable is not set` warning that scrolls past in a deploy, Caddy starts
+happily, and the only symptom is a login that never matches, which looks
+exactly like a mistyped password. Single quotes stop the interpolation.
+`BASIC_AUTH_HASH` is stored the same way, for the same reason.
+
 `COMMISSION_AUTH_HASH` is required: compose stops before touching a container
 if it is missing, rather than handing Caddy an empty hash mid-deploy and
 finding out whether it still starts. To disable the login without removing
