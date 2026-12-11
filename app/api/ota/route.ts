@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+
+import { requestUser, roleFor } from "@/lib/auth";
 import { config } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
@@ -20,15 +22,12 @@ export async function POST(req: Request) {
   }
   const b = (body ?? {}) as Record<string, unknown>;
 
-  const auth = req.headers.get("authorization") ?? "";
-  let requestedBy = "unknown";
-  if (auth.startsWith("Basic ")) {
-    try {
-      const user = atob(auth.slice(6)).split(":")[0];
-      if (user) requestedBy = user;
-    } catch {
-      // malformed header: leave it as unknown
-    }
+  const requestedBy = requestUser(req);
+  if (roleFor(requestedBy) === "commissioning") {
+    return NextResponse.json(
+      { error: "a commissioning login may not install firmware" },
+      { status: 403 },
+    );
   }
 
   try {

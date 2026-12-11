@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+
+import { requestUser } from "@/lib/auth";
 import { config } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
@@ -18,16 +20,10 @@ export async function POST(req: Request) {
   }
   const b = (body ?? {}) as Record<string, unknown>;
 
-  const auth = req.headers.get("authorization") ?? "";
-  let requestedBy = "unknown";
-  if (auth.startsWith("Basic ")) {
-    try {
-      const user = atob(auth.slice(6)).split(":")[0];
-      if (user) requestedBy = user;
-    } catch {
-      // malformed header: leave it as unknown
-    }
-  }
+  // Cancelling is left open to a commissioning login on purpose: a Wi-Fi
+  // change that hangs would otherwise block them with no way out, and the
+  // worst they can do with it is stop a rollout someone can start again.
+  const requestedBy = requestUser(req);
 
   try {
     const res = await fetch(`${config.ingestUrl}/cancel`, {

@@ -1,6 +1,8 @@
+import { headers } from "next/headers";
 import Image from "next/image";
 import Link from "next/link";
 import { Settings } from "@/components/Settings";
+import { requestUser, roleFor } from "@/lib/auth";
 import {
   type ConfigRequestRow,
   type ConfigurablePack,
@@ -12,6 +14,11 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export default async function SettingsPage() {
+  // The same header Caddy forwards to the API routes. The page only hides
+  // what this login cannot use; the refusal that matters is server-side,
+  // in the routes themselves.
+  const role = roleFor(requestUser({ headers: await headers() }));
+
   let initial: { packs: ConfigurablePack[]; requests: ConfigRequestRow[] } = {
     packs: [],
     requests: [],
@@ -62,7 +69,7 @@ export default async function SettingsPage() {
         </p>
       ) : (
         <div className="mt-5">
-          <Settings initial={initial} />
+          <Settings initial={initial} role={role} />
         </div>
       )}
     </div>

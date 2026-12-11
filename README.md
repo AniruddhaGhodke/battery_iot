@@ -227,6 +227,51 @@ because its Wi-Fi is wrong cannot be corrected remotely — which is backwards,
 since the cellular link is exactly what survives a wrong SSID. And SSIDs are
 case-sensitive: `Nath_Bsnl` and `NATH_BSNL` are different networks.
 
+### Commissioning login
+
+Every module runs the same firmware, so a new board has no site credentials
+in it: it joins a commissioning hotspot (`abhivirus`), and whoever is
+installing it puts it on the site's own Wi-Fi from /settings. That person
+should not also be able to switch a contactor on a pack three districts
+away, so there is a second login that can do the Wi-Fi fields and nothing
+else.
+
+Two settings, and they have to agree:
+
+| Where | What |
+| --- | --- |
+| `COMMISSION_AUTH_USER`, `COMMISSION_AUTH_HASH` | the login Caddy authenticates |
+| `COMMISSIONING_USERS` | the names the app treats as restricted |
+
+A name Caddy knows but `COMMISSIONING_USERS` does not gets **full access** —
+the app cannot tell the difference between a login nobody restricted and the
+administrator. Set both, and keep the name the same in each.
+
+Generate the hash on the droplet:
+
+```sh
+docker compose run --rm --no-deps --entrypoint caddy caddy hash-password
+```
+
+`COMMISSION_AUTH_HASH` is required: compose stops before touching a container
+if it is missing, rather than handing Caddy an empty hash mid-deploy and
+finding out whether it still starts. To disable the login without removing
+it, set the hash to bcrypt of a random string you throw away.
+
+What the restricted login can do: set `wifi_ssid` and `wifi_password`, and
+cancel a request. What it cannot: setpoints, firmware uploads, OTA rollouts,
+channel control. The settings page hides those, but the refusal that counts
+is in the API routes — the page is a convenience, not the boundary. The
+allowed set is a whitelist, so a setting added later is refused until someone
+decides it belongs there.
+
+This is **authorisation, not authentication**. Caddy checks the password;
+`lib/auth.ts` only decides what the resulting name may do. Anything that
+reaches the app without going through Caddy — a call from inside the compose
+network, say — arrives as `unknown` and is treated as an administrator,
+because a limited role is the wrong thing to infer from a missing header. The
+compose network not being reachable from outside is what keeps that honest.
+
 ### Giving up on a request
 
 "Stop waiting" on /settings closes an open request and frees the pack for

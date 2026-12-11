@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+
+import { refuseCommissioning, requestUser, roleFor } from "@/lib/auth";
 import { config } from "@/lib/config";
 import { listConfigRequests, listConfigurablePacks } from "@/lib/config-data";
 
@@ -35,16 +37,14 @@ export async function POST(req: Request) {
   const b = (body ?? {}) as Record<string, unknown>;
   // Identity comes from the proxy's basic auth, not from the browser: a
   // client-supplied name would be worthless in an audit trail.
-  const auth = req.headers.get("authorization") ?? "";
-  let requestedBy = "unknown";
-  if (auth.startsWith("Basic ")) {
-    try {
-      const user = atob(auth.slice(6)).split(":")[0];
-      if (user) requestedBy = user;
-    } catch {
-      // malformed header: leave it as unknown
-    }
-  }
+  const requestedBy = requestUser(req);
+  const role = roleFor(requestedBy);
+
+  const refusal = refuseCommissioning(
+    role,
+    Object.keys((b.settings ?? {}) as Record<string, unknown>),
+  );
+  if (refusal) return NextResponse.json({ error: refusal }, { status: 403 });
 
   try {
     const res = await fetch(`${config.ingestUrl}/config`, {

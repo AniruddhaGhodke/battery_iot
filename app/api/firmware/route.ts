@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+
+import { requestUser, roleFor } from "@/lib/auth";
 import { config } from "@/lib/config";
 import { listConfigRequests } from "@/lib/config-data";
 import { IMAGE_MAX_BYTES } from "@/lib/firmware";
@@ -6,17 +8,6 @@ import { listFirmwareImages, storeFirmwareImage, UploadError } from "@/lib/firmw
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-
-/** Who is asking, from the proxy's basic auth rather than from the browser. */
-function requester(req: Request): string {
-  const auth = req.headers.get("authorization") ?? "";
-  if (!auth.startsWith("Basic ")) return "unknown";
-  try {
-    return atob(auth.slice(6)).split(":")[0] || "unknown";
-  } catch {
-    return "unknown";
-  }
-}
 
 /** The images on hand, and the recent rollouts. */
 export async function GET() {
@@ -59,7 +50,7 @@ export async function POST(req: Request) {
       version,
       originalName: file.name || null,
       notes: notes ? notes.slice(0, 500) : null,
-      uploadedBy: requester(req),
+      uploadedBy: requestUser(req),
     });
     return NextResponse.json({ image, existed }, { status: existed ? 200 : 201 });
   } catch (e) {

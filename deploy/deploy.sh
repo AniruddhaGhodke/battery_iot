@@ -58,4 +58,12 @@ ssh -i "$KEY" "$HOST" "
     echo \"  \$img ready\"
   done"
 
+# Check the proxy config before anything is recreated. Caddy terminates
+# TLS and carries basic auth for the whole dashboard, so a Caddyfile it
+# refuses does not degrade the site, it removes it — and the failure would
+# land halfway through a deploy, with the old container already gone.
+# Validating first turns that into a message and an unchanged system.
+ssh -i "$KEY" "$HOST" "cd $DIR && docker compose run --rm --no-deps --entrypoint caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile" \
+  || { echo "Caddy rejected the config; nothing was changed." >&2; exit 1; }
+
 ssh -i "$KEY" "$HOST" "cd $DIR && export TAG=$TAG && docker compose pull && docker compose up -d --remove-orphans && docker image prune -f && docker compose ps"

@@ -30,6 +30,15 @@
 	handle {
 		basic_auth {
 			{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
+			# A second, restricted login for whoever is commissioning a
+			# pack on site: the app lets this name set the Wi-Fi and
+			# refuses everything else. Caddy only authenticates it — the
+			# limits are in lib/auth.ts, and the name has to appear in
+			# COMMISSIONING_USERS there or it gets full access.
+			# compose refuses to start without COMMISSION_AUTH_HASH, so
+			# this never receives an empty value. To disable the login,
+			# set it to bcrypt of a random string you throw away.
+			{$COMMISSION_AUTH_USER} {$COMMISSION_AUTH_HASH}
 		}
 		reverse_proxy web:3100
 	}

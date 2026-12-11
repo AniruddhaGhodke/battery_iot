@@ -5,6 +5,7 @@ import { StatusChip, when } from "@/components/StatusChip";
 import { REPORTED_FOR_FIELD, type ReportedKey } from "@/lib/bms-setpoints";
 import type { ConfigRequestRow, ConfigurablePack, ControlRequested } from "@/lib/config-data";
 import { CONTROL_ACTIONS, CONTROL_MAX_CURRENT_A, type ControlValue } from "@/lib/pack-control";
+import { COMMISSIONING_KEYS, type Role } from "@/lib/auth";
 import {
   BMS_REMOTE_WRITABLE,
   CONFIG_FIELDS,
@@ -170,7 +171,8 @@ function Field({
   );
 }
 
-export function Settings({ initial }: { initial: Payload }) {
+export function Settings({ initial, role }: { initial: Payload; role: Role }) {
+  const commissioning = role === "commissioning";
   const [data, setData] = useState<Payload>(initial);
   const [device, setDevice] = useState(initial.packs[0]?.deviceId ?? "");
   // Which fields to send, and their values. Nothing is sent unless ticked, so
@@ -385,7 +387,17 @@ export function Settings({ initial }: { initial: Payload }) {
           Only ticked settings are sent. Anything left unticked is not touched on the device.
         </p>
 
-        {refusedCount > 0 && (
+        {commissioning && (
+          <p className="mt-3 rounded-lg border border-line bg-surface-2 p-3 text-xs text-ink-2">
+            <span className="font-medium text-ink">You are signed in to commission a pack.</span>{" "}
+            That lets you put it on the site&rsquo;s Wi-Fi and nothing else — the pack keeps
+            running on the credentials it has until the new ones are proven, so a wrong password
+            costs you a retry rather than the pack. Setpoints, firmware and the channel need a full
+            login.
+          </p>
+        )}
+
+        {refusedCount > 0 && !commissioning && (
           <p className="mt-3 rounded-lg border border-line bg-surface-2 p-3 text-xs text-ink-2">
             <span className="font-medium text-ink">
               {refusedCount} settings are shown but this firmware will not write them.
@@ -397,7 +409,7 @@ export function Settings({ initial }: { initial: Payload }) {
           </p>
         )}
 
-        {pendingCount > 0 && (
+        {pendingCount > 0 && !commissioning && (
           <p className="mt-3 rounded-lg border border-line bg-surface-2 p-3 text-xs text-ink-2">
             <span className="font-medium text-ink">{pendingCount} settings are listed but cannot be sent yet.</span>{" "}
             The BMS accepts them over CAN, but two things have to be settled first: the gateway has
@@ -411,7 +423,12 @@ export function Settings({ initial }: { initial: Payload }) {
 
         <div className="mt-4 space-y-5">
           {FIELD_GROUPS.map((g) => {
-            const fields = CONFIG_FIELDS.filter((f) => f.group === g);
+            // A commissioning login sees only what it can send. Hiding
+            // the rest is kinder than greying out two dozen controls that
+            // would all be refused by the server anyway.
+            const fields = CONFIG_FIELDS.filter(
+              (f) => f.group === g && (!commissioning || COMMISSIONING_KEYS.includes(f.key)),
+            );
             if (!fields.length) return null;
             return (
               <div key={g}>
@@ -475,6 +492,7 @@ export function Settings({ initial }: { initial: Payload }) {
         </p>
       </section>
 
+      {!commissioning && (
       <section className="rounded-xl border border-crit/30 bg-white p-4 shadow-sm">
         <h2 className="text-sm font-semibold text-ink">Channel control</h2>
         <p className="mt-1 text-xs text-ink-2">
@@ -554,6 +572,7 @@ export function Settings({ initial }: { initial: Payload }) {
           </li>
         </ul>
       </section>
+      )}
 
       <section>
         <h2 className="text-sm font-semibold text-ink">Recent requests</h2>

@@ -105,6 +105,10 @@ services:
     environment:
       DATABASE_URL: postgres://bms:${POSTGRES_PASSWORD}@db:5432/bms
       INGEST_URL: http://ingest:3101
+      # Which basic-auth names are commissioning logins rather than full
+      # ones. Must match the second user in the Caddyfile: a name Caddy
+      # authenticates but that is missing here gets full access.
+      COMMISSIONING_USERS: ${COMMISSIONING_USERS:-commission}
       FIRMWARE_DIR: /data/firmware
     volumes:
       # Uploaded firmware images. Caddy serves the same volume read-only.
@@ -124,6 +128,14 @@ services:
       SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env}
       BASIC_AUTH_USER: ${BASIC_AUTH_USER:?set BASIC_AUTH_USER in .env}
       BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:?set BASIC_AUTH_HASH in .env}
+      # The second, commissioning login. Required rather than optional on
+      # purpose: an empty value here would reach Caddy's basic_auth, and
+      # whether Caddy then refuses to start is not something to find out
+      # during a deploy. Compose stops on a missing one before any
+      # container is touched. To disable the login, set the hash to
+      # bcrypt of a random string you throw away.
+      COMMISSION_AUTH_USER: ${COMMISSION_AUTH_USER:-commission}
+      COMMISSION_AUTH_HASH: ${COMMISSION_AUTH_HASH:?set COMMISSION_AUTH_HASH in .env (see README, Commissioning login)}
     ports:
       - "80:80"
       - "443:443"
