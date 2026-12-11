@@ -172,6 +172,14 @@ export default function Dashboard() {
           >
             Settings
           </a>
+          {/* Asks for the commissioning password of its own accord, even
+              in a session that is already signed in. */}
+          <a
+            href="/commission"
+            className="rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink-2 transition hover:border-brand-light"
+          >
+            Commission Wi-Fi
+          </a>
           <ConnectionBadge status={status} apiDown={apiDown} />
         </div>
       </header>

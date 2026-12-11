@@ -119,6 +119,12 @@ export default async function AlertsPage() {
             Settings
           </Link>
           <Link
+            href="/commission"
+            className="rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink-2 hover:border-brand-light"
+          >
+            Commission Wi-Fi
+          </Link>
+          <Link
             href="/"
             className="rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink-2 hover:border-brand-light"
           >

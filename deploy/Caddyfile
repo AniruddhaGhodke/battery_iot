@@ -27,6 +27,29 @@
 		file_server
 	}
 
+	# The commissioning page and the one endpoint it posts to. This block
+	# accepts the commissioning login and nothing else, which is the point:
+	# an administrator whose browser is already signed in is challenged for
+	# the commissioning password before this page will open. Changing the
+	# network a pack lives on is not something to do by leaning on a laptop
+	# that happens to be logged in.
+	#
+	# Caddy does the checking. The password is bcrypt-compared here, is not
+	# sent to the app, and the app holds no copy of the hash — writing our
+	# own password check is the thing most worth not doing.
+	handle /commission* {
+		basic_auth {
+			{$COMMISSION_AUTH_USER} {$COMMISSION_AUTH_HASH}
+		}
+		reverse_proxy web:3100
+	}
+	handle /api/commission* {
+		basic_auth {
+			{$COMMISSION_AUTH_USER} {$COMMISSION_AUTH_HASH}
+		}
+		reverse_proxy web:3100
+	}
+
 	handle {
 		basic_auth {
 			{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}

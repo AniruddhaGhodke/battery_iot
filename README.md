@@ -272,6 +272,24 @@ if it is missing, rather than handing Caddy an empty hash mid-deploy and
 finding out whether it still starts. To disable the login without removing
 it, set the hash to bcrypt of a random string you throw away.
 
+### The Commission Wi-Fi page
+
+/commission is one screen built for a phone held next to a battery: pick the
+pack, type the network, send. It posts to `/api/commission/wifi`, which
+builds the settings from scratch rather than filtering the body, so nothing
+else can ride along on it whatever is posted.
+
+Caddy guards `/commission*` and `/api/commission*` with a block that accepts
+**only** the commissioning login. An administrator already signed in to the
+dashboard is therefore challenged for the commissioning password before the
+page opens, which is the point: changing the network a pack lives on should
+not be something that happens by leaning on a laptop someone left logged in.
+An engineer signed in as `commission` sees no second prompt, because that is
+the login the block wants.
+
+The password is bcrypt-compared by Caddy. The app never sees it and holds no
+copy of the hash.
+
 What the restricted login can do: set `wifi_ssid` and `wifi_password`, and
 cancel a request. What it cannot: setpoints, firmware uploads, OTA rollouts,
 channel control. The settings page hides those, but the refusal that counts
