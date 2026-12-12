@@ -198,6 +198,10 @@ function handleGatewayStatus(doc: unknown) {
     const how = up
       ? `up on ${d.link ?? "an unknown link"}, firmware ${d.firmware ?? "unknown"}, CAN ${
           d.can_init === false ? "not started" : "started"
+        }${
+          typeof d.can_recoveries === "number" && d.can_recoveries > 0
+            ? `, recovered ${d.can_recoveries}x`
+            : ""
         }`
       : "down (last will from the broker)";
     console.log(`[gateway] ${name} ${how}`);
@@ -208,6 +212,7 @@ function handleGatewayStatus(doc: unknown) {
     link: typeof d.link === "string" ? d.link : null,
     canInit: typeof d.can_init === "boolean" ? d.can_init : null,
     bmsAgeMs: typeof d.bms_age_ms === "number" ? d.bms_age_ms : null,
+    canRecoveries: typeof d.can_recoveries === "number" ? d.can_recoveries : null,
   });
 }
 

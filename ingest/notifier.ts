@@ -163,7 +163,13 @@ export class Notifier {
     pack: string,
     up: boolean,
     now: number,
-    info: { firmware: string | null; link: string | null; canInit: boolean | null; bmsAgeMs: number | null },
+    info: {
+      firmware: string | null;
+      link: string | null;
+      canInit: boolean | null;
+      bmsAgeMs: number | null;
+      canRecoveries: number | null;
+    },
   ) {
     if (this.engine) this.engine.observeGateway(pack, up, now, info);
   }

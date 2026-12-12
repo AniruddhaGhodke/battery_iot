@@ -257,7 +257,20 @@ export class AlertEngine {
   private restored = new Set<string>();
   private gatewaySeen = new Map<
     string,
-    { at: number; firmware: string | null; link: string | null; canInit: boolean | null; bmsAgeMs: number | null }
+    {
+      at: number;
+      firmware: string | null;
+      link: string | null;
+      canInit: boolean | null;
+      bmsAgeMs: number | null;
+      /**
+       * How many times this board has restarted its CAN controller since
+       * boot. Above zero means the bus has been dropping and the gateway
+       * has been papering over it — worth seeing before it becomes an
+       * outage.
+       */
+      canRecoveries: number | null;
+    }
   >();
   /**
    * Packs we have told to restart, and until when. A deliberate
@@ -377,7 +390,13 @@ export class AlertEngine {
     pack: string,
     up: boolean,
     now: number,
-    info: { firmware: string | null; link: string | null; canInit: boolean | null; bmsAgeMs: number | null },
+    info: {
+      firmware: string | null;
+      link: string | null;
+      canInit: boolean | null;
+      bmsAgeMs: number | null;
+      canRecoveries: number | null;
+    },
   ) {
     if (up) this.gatewaySeen.set(pack, { at: now, ...info });
     else this.gatewaySeen.delete(pack);
