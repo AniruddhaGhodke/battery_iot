@@ -28,6 +28,7 @@
 export type ConfigKey =
   // gateway
   | "device_id"
+  | "reboot"
   | "wifi_ssid"
   | "wifi_password"
   | "can_baud_kbps"
@@ -197,6 +198,18 @@ export const CONFIG_FIELDS: FieldSpec[] = [
     group: "gateway",
     target: "gateway",
     restarts: false,
+  },
+  {
+    key: "reboot",
+    kind: "bool",
+    onValue: 1,
+    offValue: 0,
+    label: "Restart the gateway",
+    unit: "",
+    help: "Restarts the board, not the BMS. The way back from a gateway that has stopped talking to its battery and cannot fix itself — which otherwise needs somebody at the site. Telemetry stops for about half a minute. Sending it off does nothing.",
+    group: "gateway",
+    target: "gateway",
+    restarts: true,
   },
 
   // ---- BMS protection setpoints -------------------------------------------

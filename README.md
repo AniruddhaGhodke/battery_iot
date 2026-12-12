@@ -366,6 +366,38 @@ One asymmetry: a last will is registered at connect time, so a board that
 was already connected when the ACL changed keeps running without one until
 it next reconnects. The 30-second heartbeat covers the gap.
 
+### When the gateway goes deaf
+
+The ESP32's CAN controller enters a bus-off state after enough transmissions
+go unacknowledged — which is what happens when the gateway keeps sending
+wake-up frames to a BMS that has been switched off at the pack. Bus-off
+stops reception too, and this driver does not recover from it: the board
+stays deaf after the BMS comes back, while `canBusInitStat` still reads
+true, because it only records what happened at startup.
+
+On 12 December that took a person standing at the pack. For a site nobody
+can drive to, it would have taken the site.
+
+From 1.3.1 the firmware climbs a ladder instead:
+
+| After | It does |
+| --- | --- |
+| 60 s with no BMS frame | restarts the CAN controller, at most once a minute |
+| 10 such restarts (~10 min) | restarts the board, **once** per outage |
+| a BMS frame arriving | resets both counters |
+
+The reboot is once per outage, not once a minute, because a BMS switched
+off on purpose produces exactly the same silence — and rebooting hourly for
+that would churn the one signal still working, the heartbeat saying the
+gateway is fine. `can_recoveries` in the status payload makes a bus that
+keeps dropping visible as a number.
+
+There is also a **Restart the gateway** setting on /settings, which sends
+`{"reboot": 1}` and restarts the board in two seconds. It restarts the
+gateway, not the BMS. The firmware handles it before any other parsing and
+only when it is the whole message, so a reboot can never be a side effect
+of writing something else.
+
 ### Giving up on a request
 
 "Stop waiting" on /settings closes an open request and frees the pack for

@@ -358,8 +358,9 @@ describe("settable fields", () => {
   it("exposes every field whose scale is confirmed", () => {
     const keys = sendableFields().map((f) => f.key);
     // 24 less the low-temperature limit, which is held back until its
-    // encoding is settled — the pack reports 60 for it.
-    assert.equal(keys.length, 23);
+    // encoding is settled (the pack reports 60 for it), plus the gateway
+    // restart added for sites nobody can drive to.
+    assert.equal(keys.length, 24);
     assert.equal(keys.includes("bms_low_temperature_c"), false);
     assert.deepEqual(keys.slice(0, 5), [
       "device_id",
@@ -1510,5 +1511,40 @@ describe("the low-temperature limit, which is signed", () => {
     // A negative count anywhere else is refused by the device, so it has
     // no business leaving here.
     assert.equal(validateSettings({ bms_over_current_a: -30 }).ok, false);
+  });
+});
+
+describe("restarting a gateway from the dashboard", () => {
+  it("goes out as a gateway setting, on its own", async () => {
+    // The way back from a board that has stopped hearing its BMS and
+    // cannot fix itself, at a site nobody can drive to.
+    const { m, published } = manager();
+    await m.submit("P1", { reboot: 1 }, "ameya");
+    await settled();
+    assert.equal(published.length, 1);
+    assert.deepEqual(JSON.parse(published[0].payload), {
+      target_uid: "AABBCCDDEEFF",
+      reboot: 1,
+    });
+  });
+
+  it("is treated as a restart, so the pack is not called offline for it", async () => {
+    const { m, silences } = manager();
+    const req = await m.submit("P1", { reboot: 1 }, "ameya");
+    await settled();
+    assert.equal(req.restarts, true);
+    m.handleAck("emspl/a7f3c2/pack1/config/ack", { device_id: "P1", status: "accepted" });
+    await settled();
+    assert.equal(req.status, "restarting");
+    assert.equal(silences.length, 1, "the alert engine is told to expect silence");
+  });
+
+  it("sending it off does nothing to the pack", async () => {
+    // The field is a toggle on a form, so it can be sent as 0. The
+    // firmware ignores that, and nothing here should pretend otherwise.
+    const { m, published } = manager();
+    await m.submit("P1", { reboot: 0 }, "ameya");
+    await settled();
+    assert.deepEqual(JSON.parse(published[0].payload).reboot, 0);
   });
 });
