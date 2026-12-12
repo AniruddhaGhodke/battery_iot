@@ -274,6 +274,62 @@ if it is missing, rather than handing Caddy an empty hash mid-deploy and
 finding out whether it still starts. To disable the login without removing
 it, set the hash to bcrypt of a random string you throw away.
 
+### Customer logins
+
+A customer gets their own name and password and sees one screen: their own
+packs, and the figures that say the battery is working — voltage, current,
+power, state of charge, temperature, whether it is reporting and when it was
+last heard from. Not the per-cell voltages, not the cell spread, not the BMS
+alarm words, not the gateway's firmware, UID or network, and not the other
+packs on the system.
+
+Adding one takes two steps that must be done together.
+
+**1. The login, on the droplet.** `deploy/customers.caddy` holds one
+`name hash` line per customer. It is not in git — it holds password hashes,
+and each droplet has its own:
+
+```
+cd /opt/battery-iot
+docker compose run --rm --no-deps --entrypoint caddy caddy hash-password
+printf 'acme <paste the hash>\n' >> customers.caddy
+```
+
+No quoting trouble here: this file is read by Caddy directly, not through
+compose, so the `$` in a bcrypt hash means nothing to anyone on the way.
+
+**2. Which packs they see, in `.env`.** Commas separate customers, a colon
+separates the name from its packs, pipes separate pack ids:
+
+```
+CUSTOMER_PACKS='acme:jalgav2|jalgav3,mayekar:testing120'
+```
+
+Then `./deploy/deploy.sh`.
+
+Both halves fail safely if you forget one. `customers.caddy` is the single
+answer to *who is a customer* — the app reads the same file Caddy does — and
+`CUSTOMER_PACKS` only answers *which packs*. So a name with a password line
+but no `CUSTOMER_PACKS` entry is still a customer, and sees an empty
+dashboard; it does not fall through to an administrator's view. A name in
+`CUSTOMER_PACKS` with no password line simply cannot log in.
+
+That is worth knowing when removing a customer: delete the `customers.caddy`
+line. Deleting only the `CUSTOMER_PACKS` entry leaves a working login
+looking at nothing, which is harmless but confusing.
+
+For this to work the web container mounts `customers.caddy` too, read-only;
+compose does that already.
+
+What stops a customer reaching the rest of the system is in three places,
+deliberately. `proxy.ts` refuses every path except the dashboard and the
+pack reads, and refuses anything that is not a GET — so an endpoint added
+later is closed to customers until somebody opens it on purpose. The pack
+routes answer **404** for a pack that is not theirs, the same answer a pack
+that does not exist gets, because a 403 would confirm it exists. And
+`lib/customer-view.ts` strips the hidden fields from the JSON before it is
+sent, so hiding a panel in the dashboard is not what keeps the numbers back.
+
 ### The Commission Wi-Fi page
 
 /commission is one screen built for a phone held next to a battery: pick the

@@ -67,6 +67,12 @@ ssh -i "$KEY" "$HOST" "
 ssh -i "$KEY" "$HOST" "cd $DIR && docker compose kill -s HUP mosquitto" >/dev/null 2>&1 \
   || echo "note: could not signal mosquitto (not running?); ACL changes may not be live" >&2
 
+# The Caddyfile imports the customer logins, and Caddy refuses to start
+# when a file it imports does not exist. Creating it empty here means a
+# droplet that has never had a customer login still comes up, and a
+# bind-mount of a missing path does not quietly become a directory.
+ssh -i "$KEY" "$HOST" "cd $DIR && touch customers.caddy"
+
 # Check the proxy config before anything is recreated. Caddy terminates
 # TLS and carries basic auth for the whole dashboard, so a Caddyfile it
 # refuses does not degrade the site, it removes it — and the failure would

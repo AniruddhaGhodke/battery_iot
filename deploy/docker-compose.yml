@@ -109,10 +109,20 @@ services:
       # ones. Must match the second user in the Caddyfile: a name Caddy
       # authenticates but that is missing here gets full access.
       COMMISSIONING_USERS: ${COMMISSIONING_USERS:-commission}
+      # Which names are customer logins, and which packs each may see:
+      #   acme:jalgav2|jalgav3,mayekar:testing120
+      # A name here must also have a line in deploy/customers.caddy or it
+      # cannot log in; a name that can log in but is missing here gets an
+      # administrator's dashboard. Empty by default, which means there
+      # are no customer logins at all.
+      CUSTOMER_PACKS: ${CUSTOMER_PACKS:-}
       FIRMWARE_DIR: /data/firmware
     volumes:
       # Uploaded firmware images. Caddy serves the same volume read-only.
       - firmware:/data/firmware
+      # The same customer login file Caddy reads, so the app and the
+      # proxy cannot disagree about who is a customer.
+      - ./customers.caddy:/etc/caddy/customers.caddy:ro
     depends_on:
       # ingest applies the migrations, so it must be up first.
       ingest:
@@ -142,6 +152,10 @@ services:
       - "443:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # One "name hash" line per customer login. Kept out of git and
+      # created empty by deploy.sh if absent — Caddy will not start when
+      # a file it imports is missing.
+      - ./customers.caddy:/etc/caddy/customers.caddy:ro
       # Served at /firmware/*.bin, outside basic auth (see the Caddyfile).
       - firmware:/srv/firmware:ro
       - caddy_data:/data

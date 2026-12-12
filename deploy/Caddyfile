@@ -53,6 +53,17 @@
 	handle {
 		basic_auth {
 			{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
+			# Customer logins, one "name hash" line each, in a file kept
+			# on the droplet rather than in git. They are added one at a
+			# time and each needs its own entry, which an env var cannot
+			# express: basic_auth takes a list, not a string.
+			#
+			# The app decides what these names can see — a name here that
+			# is not in CUSTOMER_PACKS gets an administrator's dashboard,
+			# so the two are added together or not at all. deploy.sh
+			# creates the file empty if it is missing, because an import
+			# of a file that is not there stops Caddy from starting.
+			import /etc/caddy/customers.caddy
 			# A second, restricted login for whoever is commissioning a
 			# pack on site: the app lets this name set the Wi-Fi and
 			# refuses everything else. Caddy only authenticates it — the

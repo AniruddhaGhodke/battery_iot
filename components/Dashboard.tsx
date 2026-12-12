@@ -4,6 +4,7 @@ import Image from "next/image";
 import { useCallback, useEffect, useState } from "react";
 import type { History, PackDetail, PackSummary, Point } from "@/lib/data";
 import type { Status } from "@/lib/ingest-status";
+import type { Role } from "@/lib/auth";
 import { ago, currentStage, fmt, skew } from "@/lib/format";
 import { StatCard } from "./StatCard";
 import { Sparkline } from "./Sparkline";
@@ -57,7 +58,17 @@ function describeSource(h: History | null): string {
   return `${size} averages · shaded band = min–max`;
 }
 
-export default function Dashboard() {
+/**
+ * `role` decides how much of this screen exists.
+ *
+ * A customer login gets the pack working or not, and the figures that
+ * say so. The per-cell detail, the BMS alarm words and the hardware
+ * identity are not rendered — and are not in the data either, because
+ * the server strips them before they leave (lib/customer-view.ts). This
+ * prop only keeps the layout honest about what arrived.
+ */
+export default function Dashboard({ role = "admin" }: { role?: Role }) {
+  const customer = role === "customer";
   const [status, setStatus] = useState<Status | null>(null);
   const [packs, setPacks] = useState<PackSummary[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -74,11 +85,14 @@ export default function Dashboard() {
   const [apiDown, setApiDown] = useState(false);
 
   const poll = useCallback(async () => {
+    // /api/status is refused for a customer login, so don't ask for it:
+    // liveness comes from the pack list instead, and a failed pack list
+    // is what "server not responding" means on that view.
     const [st, list] = await Promise.all([
-      getJson<Status>("/api/status"),
+      customer ? Promise.resolve(null) : getJson<Status>("/api/status"),
       getJson<PackSummary[]>("/api/packs"),
     ]);
-    setApiDown(st === null);
+    setApiDown(customer ? list === null : st === null);
     if (st) setStatus(st);
     if (list) setPacks(list);
 
@@ -95,7 +109,7 @@ export default function Dashboard() {
       if (s !== undefined) setSeries(s ?? []);
     }
     setNow(Date.now());
-  }, [selected, range]);
+  }, [selected, range, customer]);
 
   // ?range=7d in the URL, so a view can be bookmarked or shared.
   useEffect(() => {
@@ -160,27 +174,37 @@ export default function Dashboard() {
           </div>
         </div>
         <div className="flex items-center gap-3">
-          <a
-            href="/alerts"
-            className="rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink-2 transition hover:border-brand-light"
-          >
-            Alerts
-          </a>
-          <a
-            href="/settings"
-            className="rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink-2 transition hover:border-brand-light"
-          >
-            Settings
-          </a>
-          {/* Asks for the commissioning password of its own accord, even
-              in a session that is already signed in. */}
-          <a
-            href="/commission"
-            className="rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink-2 transition hover:border-brand-light"
-          >
-            Commission Wi-Fi
-          </a>
-          <ConnectionBadge status={status} apiDown={apiDown} />
+          {/* A customer login is refused these routes anyway; not drawing
+              them keeps the screen from offering doors that do not open. */}
+          {!customer && (
+            <>
+              <a
+                href="/alerts"
+                className="rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink-2 transition hover:border-brand-light"
+              >
+                Alerts
+              </a>
+              <a
+                href="/settings"
+                className="rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink-2 transition hover:border-brand-light"
+              >
+                Settings
+              </a>
+              {/* Asks for the commissioning password of its own accord, even
+                  in a session that is already signed in. */}
+              <a
+                href="/commission"
+                className="rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink-2 transition hover:border-brand-light"
+              >
+                Commission Wi-Fi
+              </a>
+            </>
+          )}
+          {customer ? (
+            <CustomerBadge packs={packs} apiDown={apiDown} />
+          ) : (
+            <ConnectionBadge status={status} apiDown={apiDown} />
+          )}
         </div>
       </header>
 
@@ -204,7 +228,9 @@ export default function Dashboard() {
               <div className="text-xs text-ink-3">
                 {p.seriesCount ? `${p.seriesCount}S · ` : ""}
                 {fmt(p.voltage, 1, "V")} · {p.online ? ago(p.lastSeen, now) : `offline, ${ago(p.lastSeen, now)}`}
-                {p.activeAlarms.length > 0 && <span className="ml-1 font-semibold text-crit">· {p.activeAlarms.length} alarm</span>}
+                {!customer && p.activeAlarms.length > 0 && (
+                  <span className="ml-1 font-semibold text-crit">· {p.activeAlarms.length} alarm</span>
+                )}
               </div>
             </button>
           ))}
@@ -212,7 +238,11 @@ export default function Dashboard() {
       )}
 
       {!r ? (
-        <EmptyState status={status} apiDown={apiDown} />
+        customer ? (
+          <CustomerEmptyState apiDown={apiDown} />
+        ) : (
+          <EmptyState status={status} apiDown={apiDown} />
+        )
       ) : (
         <main className="mt-5 space-y-5">
           {/* Banners */}
@@ -221,19 +251,23 @@ export default function Dashboard() {
               No data from <b>{r.packId}</b> for {ago(detail!.lastSeen, now).replace(" ago", "")}. Showing the last reading received.
             </Banner>
           )}
-          {r.activeAlarms.length > 0 && (
+          {!customer && r.activeAlarms.length > 0 && (
             <Banner tone="crit">
               BMS alarm: {r.activeAlarms.map((a) => ALARM_LABEL[a] ?? a).join(", ")}
             </Banner>
           )}
-          {r.silentCells.length > 0 && (
+          {!customer && r.silentCells.length > 0 && (
             <Banner tone="crit">
               Cell{r.silentCells.length > 1 ? "s" : ""} {r.silentCells.join(", ")} reading 0 V inside the string — likely a sense-lead fault.
             </Banner>
           )}
 
           {/* Key figures */}
-          <section className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
+          {/* Five tiles rather than six without the spread, so the row
+              still divides evenly instead of leaving a gap. */}
+          <section
+            className={`grid grid-cols-2 gap-3 md:grid-cols-3 ${customer ? "lg:grid-cols-5" : "lg:grid-cols-6"}`}
+          >
             <StatCard label="Pack voltage" value={fmt(r.voltage, 1, "V")} sub={r.seriesCount ? `${r.seriesCount} cells in series` : undefined} />
             <StatCard
               label="Current"
@@ -247,12 +281,14 @@ export default function Dashboard() {
             />
             <StatCard label="Power" value={fmt(r.power, 0, "W")} sub="V × I" />
             <StatCard label="State of charge" value={fmt(r.soc, 1, "%")} sub={r.remainingAh === null ? undefined : `${fmt(r.remainingAh, 1, "Ah")} remaining`} />
-            <StatCard
-              label="Cell spread"
-              value={r.spreadMv === null ? "—" : `${r.spreadMv} mV`}
-              sub={r.cellMin === null ? undefined : `${fmt(r.cellMin, 3)} – ${fmt(r.cellMax, 3)} V`}
-              tone={r.spreadMv !== null && r.spreadMv > 50 ? "crit" : r.spreadMv !== null && r.spreadMv > 20 ? "warn" : "normal"}
-            />
+            {!customer && (
+              <StatCard
+                label="Cell spread"
+                value={r.spreadMv === null ? "—" : `${r.spreadMv} mV`}
+                sub={r.cellMin === null ? undefined : `${fmt(r.cellMin, 3)} – ${fmt(r.cellMax, 3)} V`}
+                tone={r.spreadMv !== null && r.spreadMv > 50 ? "crit" : r.spreadMv !== null && r.spreadMv > 20 ? "warn" : "normal"}
+              />
+            )}
             <StatCard
               label="Temperature"
               value={r.moduleTemps.length ? `${Math.max(...r.moduleTemps.map((m) => m.value)).toFixed(1)} °C` : "—"}
@@ -262,6 +298,7 @@ export default function Dashboard() {
           </section>
 
           {/* Cells */}
+          {!customer && (
           <section className="rounded-xl border border-line bg-white p-5 shadow-sm">
             <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
               <h2 className="font-semibold text-ink">Cell voltages</h2>
@@ -276,6 +313,7 @@ export default function Dashboard() {
             </div>
             <CellBars cells={r.cells} silent={r.silentCells} />
           </section>
+          )}
 
           {/* Trends */}
           <section className="space-y-3">
@@ -330,7 +368,7 @@ export default function Dashboard() {
                 </button>
               </form>
             )}
-            <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+            <div className={`grid gap-3 md:grid-cols-2 ${customer ? "lg:grid-cols-3" : "lg:grid-cols-4"}`}>
               <Sparkline
                 label="Pack voltage"
                 unit="V"
@@ -346,18 +384,25 @@ export default function Dashboard() {
                 points={series.map((p) => ({ t: p.t, v: p.current, lo: p.currentMin, hi: p.currentMax }))}
               />
               <Sparkline label="State of charge" unit="%" domain={domain} gapMs={gapMs} points={series.map((p) => ({ t: p.t, v: p.soc }))} />
-              <Sparkline
-                label="Cell spread"
-                unit="mV"
-                dp={0}
-                domain={domain}
-                gapMs={gapMs}
-                points={series.map((p) => ({ t: p.t, v: p.spreadMv, hi: p.spreadMax }))}
-              />
+              {!customer && (
+                <Sparkline
+                  label="Cell spread"
+                  unit="mV"
+                  dp={0}
+                  domain={domain}
+                  gapMs={gapMs}
+                  points={series.map((p) => ({ t: p.t, v: p.spreadMv, hi: p.spreadMax }))}
+                />
+              )}
             </div>
           </section>
 
-          {/* Device info */}
+          {/* Device info. Hidden on a customer login: the alarm words are
+              not theirs to read, and the device panel is the gateway's
+              identity and network rather than anything about the battery.
+              When the pack was last heard from still shows in the pack
+              button above and in the stale-data banner. */}
+          {!customer && (
           <section className="grid gap-3 md:grid-cols-2">
             <div className="rounded-xl border border-line bg-white p-5 text-sm shadow-sm">
               <h2 className="mb-3 font-semibold">BMS alarms</h2>
@@ -388,6 +433,7 @@ export default function Dashboard() {
               </dl>
             </div>
           </section>
+          )}
         </main>
       )}
 
@@ -425,6 +471,40 @@ function ConnectionBadge({ status, apiDown }: { status: Status | null; apiDown: 
         {ing.writer.buffered > 100 && <b className="text-warn"> · {ing.writer.buffered} waiting to be saved</b>}
       </span>
       {ing.mqtt.connected ? <Pill tone="ok" text="Broker connected" /> : <Pill tone="crit" text="Broker disconnected" />}
+    </div>
+  );
+}
+
+/**
+ * The customer's version of the connection badge.
+ *
+ * It says whether their battery is reporting, and nothing about the
+ * machinery behind it — no broker hostname, no message counters, no
+ * ingest error strings. Those are our problem, not theirs, and naming
+ * them to a customer invites a phone call about a word they cannot act
+ * on.
+ */
+function CustomerBadge({ packs, apiDown }: { packs: PackSummary[]; apiDown: boolean }) {
+  if (apiDown) return <Pill tone="crit" text="Cannot reach the server" />;
+  if (!packs.length) return <Pill tone="muted" text="Connecting…" />;
+  const live = packs.filter((p) => p.online).length;
+  if (live === packs.length) return <Pill tone="ok" text={packs.length > 1 ? "All packs reporting" : "Reporting"} />;
+  if (live === 0) return <Pill tone="crit" text="Not reporting" />;
+  return <Pill tone="crit" text={`${packs.length - live} of ${packs.length} not reporting`} />;
+}
+
+/** Nothing to show, said without the operator troubleshooting. */
+function CustomerEmptyState({ apiDown }: { apiDown: boolean }) {
+  return (
+    <div className="mt-10 rounded-xl border border-line bg-white p-10 text-center shadow-sm">
+      <h2 className="text-lg font-semibold text-ink">
+        {apiDown ? "Cannot reach the server" : "No readings yet"}
+      </h2>
+      <p className="mx-auto mt-2 max-w-md text-sm text-ink-3">
+        {apiDown
+          ? "The dashboard cannot be reached from here. Try again in a few minutes."
+          : "Nothing has arrived from your battery yet. If this stays empty, contact Exergi Murphy."}
+      </p>
     </div>
   );
 }

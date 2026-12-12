@@ -46,3 +46,6 @@ next-env.d.ts
 
 # broker logins (created on the droplet only)
 /deploy/mosquitto/auth/
+
+# Customer login hashes: per-droplet, never in git.
+deploy/customers.caddy

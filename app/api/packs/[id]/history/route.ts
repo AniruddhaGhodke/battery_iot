@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getHistory } from "@/lib/data";
+import { customerPoints, packAccess } from "@/lib/customer-view";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -21,6 +22,10 @@ function time(raw: string | null, fallback: number): number | null {
  */
 export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
+  const access = packAccess(req, id);
+  if (access === "deny") {
+    return NextResponse.json({ error: `unknown pack ${id}` }, { status: 404 });
+  }
   const q = new URL(req.url).searchParams;
   const now = Date.now();
   const to = time(q.get("to"), now);
@@ -35,5 +40,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   if (!history) {
     return NextResponse.json({ error: `unknown pack ${id}` }, { status: 404 });
   }
-  return NextResponse.json(history);
+  return NextResponse.json(
+    access === "redact" ? { ...history, points: customerPoints(history.points) } : history,
+  );
 }
