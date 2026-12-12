@@ -169,6 +169,7 @@ export class Notifier {
       canInit: boolean | null;
       bmsAgeMs: number | null;
       canRecoveries: number | null;
+      canReboots: number | null;
     },
   ) {
     if (this.engine) this.engine.observeGateway(pack, up, now, info);

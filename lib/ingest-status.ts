@@ -55,6 +55,7 @@ export type IngestStatus = {
       canInit?: boolean | null;
       bmsAgeMs?: number | null;
       canRecoveries?: number | null;
+      canReboots?: number | null;
     }[];
   };
   /** WhatsApp alerts. Missing from an ingest older than the alerts feature. */

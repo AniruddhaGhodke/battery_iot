@@ -270,6 +270,8 @@ export class AlertEngine {
        * outage.
        */
       canRecoveries: number | null;
+      /** CAN-triggered reboots since install; survives the reboot itself. */
+      canReboots: number | null;
     }
   >();
   /**
@@ -396,6 +398,7 @@ export class AlertEngine {
       canInit: boolean | null;
       bmsAgeMs: number | null;
       canRecoveries: number | null;
+      canReboots: number | null;
     },
   ) {
     if (up) this.gatewaySeen.set(pack, { at: now, ...info });

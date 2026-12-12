@@ -202,6 +202,10 @@ function handleGatewayStatus(doc: unknown) {
           typeof d.can_recoveries === "number" && d.can_recoveries > 0
             ? `, recovered ${d.can_recoveries}x`
             : ""
+        }${
+          typeof d.can_reboots === "number" && d.can_reboots > 0
+            ? `, rebooted for a silent bus ${d.can_reboots}x since install`
+            : ""
         }`
       : "down (last will from the broker)";
     console.log(`[gateway] ${name} ${how}`);
@@ -213,6 +217,7 @@ function handleGatewayStatus(doc: unknown) {
     canInit: typeof d.can_init === "boolean" ? d.can_init : null,
     bmsAgeMs: typeof d.bms_age_ms === "number" ? d.bms_age_ms : null,
     canRecoveries: typeof d.can_recoveries === "number" ? d.can_recoveries : null,
+    canReboots: typeof d.can_reboots === "number" ? d.can_reboots : null,
   });
 }
 

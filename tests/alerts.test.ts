@@ -886,7 +886,7 @@ describe("a restart we asked for, while the pack is already silent", () => {
 });
 
 describe("a gateway that is fine while its BMS is not", () => {
-  const GW = { firmware: "1.3.1", link: "wifi", canInit: true, bmsAgeMs: 0, canRecoveries: 0 };
+  const GW = { firmware: "1.3.1", link: "wifi", canInit: true, bmsAgeMs: 0, canRecoveries: 0, canReboots: 0 };
 
   /** Ticks without readings; optionally keeps the gateway heartbeat alive. */
   function quiet(e: AlertEngine, from: number, to: number, heartbeat: boolean) {

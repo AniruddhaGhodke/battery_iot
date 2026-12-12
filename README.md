@@ -383,8 +383,22 @@ From 1.3.1 the firmware climbs a ladder instead:
 | After | It does |
 | --- | --- |
 | 60 s with no BMS frame | restarts the CAN controller, at most once a minute |
-| 10 such restarts (~10 min) | restarts the board, **once** per outage |
+| 2 such restarts (~2 min) | restarts the board, **once** per outage |
 | a BMS frame arriving | resets both counters |
+
+Two restarts, not ten, and the number is measured rather than chosen. On
+12 December `jalgav2`'s BMS was switched off and back on: nine controller
+restarts changed nothing, and the reboot on the tenth brought telemetry
+back in thirty seconds. `CANStop()` and `CANInit()` do not clear bus-off on
+this chip — only a real reset does — so the other eight rungs were nine
+minutes of a pack sitting dark for no reason. Two is kept because a
+controller restart is nearly free and rules itself out in two minutes,
+where a reboot costs the heartbeat as well as the telemetry.
+
+`can_reboots` is counted in NVS and survives the reboot, unlike
+`can_recoveries`, which is wiped by the restart that triggers it — the
+first time this escalation fired, the one number that would have explained
+it read zero.
 
 The reboot is once per outage, not once a minute, because a BMS switched
 off on purpose produces exactly the same silence — and rebooting hourly for
