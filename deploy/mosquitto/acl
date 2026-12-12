@@ -12,6 +12,10 @@ topic write emspl/a7f3c2/+/control/ack
 topic read emspl/a7f3c2/+/control/set
 topic write emspl/a7f3c2/+/ota/status
 topic read emspl/a7f3c2/+/ota/command
+# The gateway's own heartbeat and its last will. Separate from /data
+# because it is the board talking about itself rather than about the
+# battery, and it keeps arriving when the BMS has gone quiet.
+topic write emspl/a7f3c2/+/status
 
 # The ingest worker: read telemetry and acknowledgements, and publish
 # configuration. It is the only client allowed to write config/set, which is
@@ -32,3 +36,4 @@ topic write emspl/a7f3c2/+/control/set
 # ability to change settings (README, "Firmware updates").
 topic read emspl/a7f3c2/+/ota/status
 topic write emspl/a7f3c2/+/ota/command
+topic read emspl/a7f3c2/+/status

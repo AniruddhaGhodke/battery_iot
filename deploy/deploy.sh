@@ -58,6 +58,15 @@ ssh -i "$KEY" "$HOST" "
     echo \"  \$img ready\"
   done"
 
+# Re-read the broker's ACL. The file is bind-mounted, so copying it over
+# changes nothing by itself and compose has no reason to recreate the
+# container: mosquitto goes on using the rules it read at startup. A topic
+# added to the ACL but never reloaded is denied in silence at both ends,
+# which is how the gateway status topic came to be published by nobody and
+# subscribed by nobody for its first half hour.
+ssh -i "$KEY" "$HOST" "cd $DIR && docker compose kill -s HUP mosquitto" >/dev/null 2>&1 \
+  || echo "note: could not signal mosquitto (not running?); ACL changes may not be live" >&2
+
 # Check the proxy config before anything is recreated. Caddy terminates
 # TLS and carries basic auth for the whole dashboard, so a Caddyfile it
 # refuses does not degrade the site, it removes it — and the failure would

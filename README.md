@@ -346,6 +346,26 @@ a reading of the supplier's source.
 Firmware older than 1.3.0 sends no status, so nothing changes for it: those
 packs still raise plain `offline`, as before.
 
+**The topic has to be in the broker ACL**, for the device to write and ingest
+to read:
+
+```
+user emspl-device
+topic write emspl/a7f3c2/+/status
+user bms-ingest
+topic read  emspl/a7f3c2/+/status
+```
+
+Both denials are silent — a publish to a forbidden topic simply does not
+arrive, and a refused subscription looks like a topic nobody uses. That is
+the ACL working as intended, and it is worth remembering whenever a new
+topic appears to do nothing at all. `deploy.sh` sends mosquitto a SIGHUP so
+the file is re-read; without that, copying the ACL changes nothing.
+
+One asymmetry: a last will is registered at connect time, so a board that
+was already connected when the ACL changed keeps running without one until
+it next reconnects. The 30-second heartbeat covers the gap.
+
 ### Giving up on a request
 
 "Stop waiting" on /settings closes an open request and frees the pack for
