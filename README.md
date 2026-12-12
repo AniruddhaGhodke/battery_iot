@@ -392,8 +392,10 @@ that would churn the one signal still working, the heartbeat saying the
 gateway is fine. `can_recoveries` in the status payload makes a bus that
 keeps dropping visible as a number.
 
-There is also a **Restart the gateway** setting on /settings, which sends
-`{"reboot": 1}` and restarts the board in two seconds. It restarts the
+There is also a **Restart the gateway** button on /settings, which sends
+`{"reboot": 1}` and restarts the board in two seconds. It takes two
+presses, like the channel buttons, because half a minute of blindness
+should not follow a mis-click. It restarts the
 gateway, not the BMS. The firmware handles it before any other parsing and
 only when it is the whole message, so a reboot can never be a side effect
 of writing something else.

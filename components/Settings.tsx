@@ -186,6 +186,9 @@ export function Settings({ initial, role }: { initial: Payload; role: Role }) {
   // on one click: the first arms, the second sends. Armed state is dropped
   // on any other interaction, so a stray click cannot land on a live button.
   const [confirm, setConfirm] = useState<{ action: string; value: ControlValue } | null>(null);
+  // Two presses, like the channel buttons: a restart is half a minute
+  // of blindness and should not happen on a mis-click.
+  const [rebootArmed, setRebootArmed] = useState(false);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const pack = data.packs.find((p) => p.deviceId === device) ?? null;
@@ -277,6 +280,34 @@ export function Settings({ initial, role }: { initial: Payload; role: Role }) {
    * Switches the channel. The interlock, the expiry and the stale-telemetry
    * refusal all live on the server — this only arms, sends and reports.
    */
+  /**
+   * Restart the gateway board.
+   *
+   * Goes down the ordinary settings path — it is a gateway setting on the
+   * wire — but it is an action, not a value, so it gets a button rather
+   * than a tick box waiting for someone to press Send.
+   */
+  async function sendReboot() {
+    setError([]);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ device_id: device, settings: { reboot: 1 } }),
+      });
+      const body = (await res.json()) as { id?: number; error?: string; details?: string[] };
+      if (!res.ok) setError([body.error ?? `request failed (${res.status})`, ...(body.details ?? [])]);
+      else setWatching(body.id ?? null);
+      await refresh();
+    } catch (e) {
+      setError([(e as Error).message]);
+    } finally {
+      setBusy(false);
+      setRebootArmed(false);
+    }
+  }
+
   async function sendControl(action: string, value: ControlValue) {
     setError([]);
     setBusy(true);
@@ -427,7 +458,11 @@ export function Settings({ initial, role }: { initial: Payload; role: Role }) {
             // the rest is kinder than greying out two dozen controls that
             // would all be refused by the server anyway.
             const fields = CONFIG_FIELDS.filter(
-              (f) => f.group === g && (!commissioning || COMMISSIONING_KEYS.includes(f.key)),
+              (f) =>
+                f.group === g &&
+                // Sent by its own button below, not as a value to tick.
+                f.key !== "reboot" &&
+                (!commissioning || COMMISSIONING_KEYS.includes(f.key)),
             );
             if (!fields.length) return null;
             return (
@@ -491,6 +526,47 @@ export function Settings({ initial, role }: { initial: Payload; role: Role }) {
           device acknowledges — and, for a restart, once telemetry comes back.
         </p>
       </section>
+
+      {!commissioning && (
+        <section className="rounded-xl border border-line bg-white p-4 shadow-sm">
+          <h2 className="text-sm font-semibold text-ink">Restart the gateway</h2>
+          <p className="mt-1 text-xs text-ink-2">
+            Restarts the monitoring board — not the BMS, and not the battery. Nothing is switched
+            and no setting changes. Telemetry stops for roughly half a minute while it comes back,
+            and the pack is not reported offline for it.
+          </p>
+          <p className="mt-1 text-xs text-ink-3">
+            Worth reaching for when a pack&rsquo;s readings have stopped while the gateway itself is
+            still reporting in. From firmware 1.3.1 the board does this by itself after about ten
+            minutes of hearing nothing from the BMS, so this is for when you would rather not wait.
+          </p>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy || !device}
+              onClick={() => (rebootArmed ? void sendReboot() : setRebootArmed(true))}
+              className={
+                "rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-40 " +
+                (rebootArmed
+                  ? "bg-warn text-white"
+                  : "border border-line bg-white text-ink-2 hover:border-brand-light")
+              }
+            >
+              {rebootArmed ? "Press again to restart" : "Restart the gateway"}
+            </button>
+            {rebootArmed && (
+              <button
+                type="button"
+                onClick={() => setRebootArmed(false)}
+                className="rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink-2"
+              >
+                Cancel
+              </button>
+            )}
+          </div>
+        </section>
+      )}
 
       {!commissioning && (
       <section className="rounded-xl border border-crit/30 bg-white p-4 shadow-sm">

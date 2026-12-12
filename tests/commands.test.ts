@@ -1548,3 +1548,27 @@ describe("restarting a gateway from the dashboard", () => {
     assert.deepEqual(JSON.parse(published[0].payload).reboot, 0);
   });
 });
+
+describe("the restart button's payload", () => {
+  it("is a gateway setting and nothing else", async () => {
+    // The button posts to /api/config with exactly this, so a mis-wired
+    // button cannot carry a setpoint along with the restart.
+    const { m, published } = manager();
+    await m.submit("P1", { reboot: 1 }, "ameya");
+    await settled();
+    assert.deepEqual(Object.keys(JSON.parse(published[0].payload)).sort(), [
+      "reboot",
+      "target_uid",
+    ]);
+  });
+
+  it("is still refused for a commissioning login", async () => {
+    // Restarting a board is not part of putting it on a network, and the
+    // commissioning endpoint builds its settings from scratch, so the key
+    // cannot travel on it.
+    const { wifiRequest } = await import("../lib/commission.ts");
+    const r = wifiRequest({ device_id: "P1", wifi_ssid: "x", wifi_password: "12345678", reboot: 1 });
+    assert.ok(r.ok);
+    assert.deepEqual(Object.keys(r.settings).sort(), ["wifi_password", "wifi_ssid"]);
+  });
+});
