@@ -9,11 +9,18 @@ import {
 } from "@/lib/config-data";
 import type { FirmwareImage } from "@/lib/firmware";
 import { listFirmwareImages } from "@/lib/firmware-data";
+import { headers } from "next/headers";
+import { isCustomerRequest } from "@/lib/guard";
+import { redirect } from "next/navigation";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export default async function FirmwarePage() {
+  // Not available on a customer login. The routes behind this page
+  // refuse them too; this only avoids rendering a screen they cannot
+  // use.
+  if (isCustomerRequest({ headers: await headers() })) redirect("/");
   let initial: { images: FirmwareImage[]; packs: ConfigurablePack[]; requests: ConfigRequestRow[] } = {
     images: [],
     packs: [],

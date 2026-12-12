@@ -2,6 +2,9 @@ import Image from "next/image";
 import Link from "next/link";
 import { activeAlerts, type AlertRow, listAlerts } from "@/lib/alerts-data";
 import { conditionLabel } from "@/lib/condition-label";
+import { headers } from "next/headers";
+import { isCustomerRequest } from "@/lib/guard";
+import { redirect } from "next/navigation";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -92,6 +95,10 @@ function Report({ a }: { a: AlertRow }) {
 }
 
 export default async function AlertsPage() {
+  // Not available on a customer login. The routes behind this page
+  // refuse them too; this only avoids rendering a screen they cannot
+  // use.
+  if (isCustomerRequest({ headers: await headers() })) redirect("/");
   let log: AlertRow[] = [];
   let active: Awaited<ReturnType<typeof activeAlerts>> = [];
   let error: string | null = null;

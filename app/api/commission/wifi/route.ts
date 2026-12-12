@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { requestUser } from "@/lib/auth";
 import { wifiRequest } from "@/lib/commission";
 import { config } from "@/lib/config";
+import { denyCustomer } from "@/lib/guard";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -22,6 +23,8 @@ export const runtime = "nodejs";
  * caller's role at all.
  */
 export async function POST(req: Request) {
+  const refused = denyCustomer(req);
+  if (refused) return refused;
   let body: unknown;
   try {
     body = await req.json();

@@ -3,11 +3,18 @@ import Link from "next/link";
 
 import { Commission } from "@/components/Commission";
 import { type ConfigurablePack, listConfigurablePacks } from "@/lib/config-data";
+import { headers } from "next/headers";
+import { isCustomerRequest } from "@/lib/guard";
+import { redirect } from "next/navigation";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export default async function CommissionPage() {
+  // Not available on a customer login. The routes behind this page
+  // refuse them too; this only avoids rendering a screen they cannot
+  // use.
+  if (isCustomerRequest({ headers: await headers() })) redirect("/");
   let packs: ConfigurablePack[] = [];
   let error: string | null = null;
   try {

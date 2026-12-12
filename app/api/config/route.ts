@@ -3,12 +3,15 @@ import { NextResponse } from "next/server";
 import { refuseCommissioning, requestUser, roleFor } from "@/lib/auth";
 import { config } from "@/lib/config";
 import { listConfigRequests, listConfigurablePacks } from "@/lib/config-data";
+import { denyCustomer } from "@/lib/guard";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 /** Packs that can be configured, and the recent request history. */
 export async function GET(req: Request) {
+  const refused = denyCustomer(req);
+  if (refused) return refused;
   const device = new URL(req.url).searchParams.get("device") ?? undefined;
   try {
     const [packs, requests] = await Promise.all([
@@ -27,6 +30,8 @@ export async function GET(req: Request) {
  * from the dashboard to a device.
  */
 export async function POST(req: Request) {
+  const refused = denyCustomer(req);
+  if (refused) return refused;
   let body: unknown;
   try {
     body = await req.json();

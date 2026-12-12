@@ -247,3 +247,42 @@ describe("what a customer may reach", () => {
     assert.equal(allowedForCustomer("/debug"), false);
   });
 });
+
+describe("every route decides about customers", () => {
+  // The allow-list in proxy.ts used to make this automatic: a new route
+  // was refused until someone opened it. The guards are now per-handler,
+  // which is sturdier but forgettable, so this test does the
+  // remembering. A new route either calls a guard or is named here.
+  const CUSTOMER_OPEN = new Set([
+    "app/page.tsx", // the dashboard, drawn in its reduced form
+    "app/api/packs/route.ts", // filtered to the caller's packs
+    "app/api/packs/[id]/route.ts", // packAccess
+    "app/api/packs/[id]/recent/route.ts", // packAccess
+    "app/api/packs/[id]/history/route.ts", // packAccess
+    // Firmware images: served to packs with no credentials at all, and
+    // Caddy answers these without reaching the app. Nothing about a
+    // customer's battery is in them.
+    "app/firmware/[file]/route.ts",
+  ]);
+  const GUARDS = ["denyCustomer", "isCustomerRequest", "packAccess", "customerPacks"];
+
+  it("guards or deliberately opens every route and page", async () => {
+    const { readdirSync, readFileSync, statSync } = await import("node:fs");
+    const walk = (dir: string): string[] =>
+      readdirSync(dir).flatMap((e) => {
+        const p = `${dir}/${e}`;
+        return statSync(p).isDirectory() ? walk(p) : p;
+      });
+
+    const unguarded = walk("app")
+      .filter((f) => f.endsWith("route.ts") || f.endsWith("page.tsx"))
+      .filter((f) => !CUSTOMER_OPEN.has(f))
+      .filter((f) => !GUARDS.some((g) => readFileSync(f, "utf8").includes(g)));
+
+    assert.deepEqual(
+      unguarded,
+      [],
+      `these decide nothing about customer logins — add a guard, or list them in CUSTOMER_OPEN:\n  ${unguarded.join("\n  ")}`,
+    );
+  });
+});

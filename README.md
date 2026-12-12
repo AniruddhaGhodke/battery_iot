@@ -322,13 +322,26 @@ For this to work the web container mounts `customers.caddy` too, read-only;
 compose does that already.
 
 What stops a customer reaching the rest of the system is in three places,
-deliberately. `proxy.ts` refuses every path except the dashboard and the
-pack reads, and refuses anything that is not a GET — so an endpoint added
-later is closed to customers until somebody opens it on purpose. The pack
+deliberately. Every operator route and page calls a guard from
+`lib/guard.ts` and answers 403, or redirects to the dashboard. The pack
 routes answer **404** for a pack that is not theirs, the same answer a pack
 that does not exist gets, because a 403 would confirm it exists. And
 `lib/customer-view.ts` strips the hidden fields from the JSON before it is
 sent, so hiding a panel in the dashboard is not what keeps the numbers back.
+
+`proxy.ts` holds the same allow-list and runs in front of all of it, but
+nothing depends on it. It was the only guard in the first version of this,
+and it did not survive the CI build — the deployed image had no
+`/_middleware` entry and none of the proxy's code, so every check silently
+passed and a customer login saw the full operator dashboard. The guards
+were moved into the handlers because they cannot vanish that way: they are
+in the same bundle as the code they protect. The build difference itself is
+still unexplained, which is the reason not to trust it with anything.
+
+Per-handler guards do have to be remembered, which the allow-list did for
+free. `tests/customer.test.ts` reads every route and page and fails when one
+neither guards nor appears in its `CUSTOMER_OPEN` list, so a new endpoint
+cannot quietly skip the question.
 
 ### The Commission Wi-Fi page
 

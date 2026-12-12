@@ -5,12 +5,15 @@ import { config } from "@/lib/config";
 import { listConfigRequests } from "@/lib/config-data";
 import { IMAGE_MAX_BYTES } from "@/lib/firmware";
 import { listFirmwareImages, storeFirmwareImage, UploadError } from "@/lib/firmware-data";
+import { denyCustomer } from "@/lib/guard";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 /** The images on hand, and the recent rollouts. */
-export async function GET() {
+export async function GET(req: Request) {
+  const refused = denyCustomer(req);
+  if (refused) return refused;
   try {
     const [images, requests] = await Promise.all([listFirmwareImages(20), listConfigRequests(20)]);
     return NextResponse.json({ images, requests: requests.filter((r) => r.kind === "ota") });
@@ -25,6 +28,8 @@ export async function GET() {
  * avoids a half-written image on disk.
  */
 export async function POST(req: Request) {
+  const refused = denyCustomer(req);
+  if (refused) return refused;
   const length = Number(req.headers.get("content-length") ?? 0);
   if (length > IMAGE_MAX_BYTES * 2) {
     return NextResponse.json({ error: "that file is far too large to be a firmware image" }, { status: 413 });
