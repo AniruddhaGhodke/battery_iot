@@ -41,6 +41,20 @@ export type IngestStatus = {
     autoRegister: boolean;
     /** device_ids seen on the topic but not accepted. */
     unknown: { deviceId: string; count: number; lastSeen: number }[];
+    /**
+     * What each gateway last said about itself, from the status topic.
+     *
+     * Empty for a pack on firmware older than 1.3.0, which says nothing
+     * about itself at all.
+     */
+    gateways: {
+      deviceId: string;
+      at?: number;
+      firmware?: string | null;
+      link?: string | null;
+      canInit?: boolean | null;
+      bmsAgeMs?: number | null;
+    }[];
   };
   /** WhatsApp alerts. Missing from an ingest older than the alerts feature. */
   alerts?: AlertStatus;

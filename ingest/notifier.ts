@@ -168,6 +168,11 @@ export class Notifier {
     if (this.engine) this.engine.observeGateway(pack, up, now, info);
   }
 
+  /** See AlertEngine.gateway. */
+  gateway(pack: string) {
+    return this.engine ? this.engine.gateway(pack) : null;
+  }
+
   /** See AlertEngine.noteOwnWrite. */
   noteOwnWrite(pack: string) {
     if (this.engine) this.engine.noteOwnWrite(pack);

@@ -159,6 +159,9 @@ function isGatewayStatusTopic(topic: string): boolean {
 
 let configs: ConfigManager | undefined;
 
+/** Last known gateway state per pack, so only changes are logged. */
+const gatewayUp = new Map<string, boolean>();
+
 /**
  * A gateway's own report, which arrives whether or not the BMS is talking.
  *
@@ -184,6 +187,22 @@ function handleGatewayStatus(doc: unknown) {
   // dropped. It says the gateway is gone, which is the opposite of the
   // heartbeat and must not be read as one.
   const up = d.gateway !== "down";
+
+  // Logged on a change only. These arrive every 30 s per pack, and a line
+  // each would bury everything else in the container log — but a gateway
+  // appearing, vanishing or changing link is worth a line, and without
+  // one there is no way to watch this working.
+  const was = gatewayUp.get(name);
+  if (was !== up) {
+    gatewayUp.set(name, up);
+    const how = up
+      ? `up on ${d.link ?? "an unknown link"}, firmware ${d.firmware ?? "unknown"}, CAN ${
+          d.can_init === false ? "not started" : "started"
+        }`
+      : "down (last will from the broker)";
+    console.log(`[gateway] ${name} ${how}`);
+  }
+
   notifier.observeGateway(name, up, Date.now(), {
     firmware: typeof d.firmware === "string" ? d.firmware : null,
     link: typeof d.link === "string" ? d.link : null,
@@ -374,6 +393,13 @@ function status(): IngestStatus {
       enabled: packs.count,
       autoRegister: config.autoRegister,
       unknown: [...packs.unknown.entries()].map(([deviceId, u]) => ({ deviceId, ...u })),
+      // What each gateway last said about itself. Visible on /status so
+      // the firmware version and link of a pack whose BMS is off can be
+      // read without a broker log, which is the whole point of the topic.
+      gateways: packs
+        .enabledDevices()
+        .map((deviceId) => ({ deviceId, ...(notifier.gateway(deviceId) ?? {}) }))
+        .filter((g) => "at" in g),
     },
     alerts: { ...notifier.stats, active: notifier.active() },
     config: {
