@@ -196,7 +196,9 @@ function handleGatewayStatus(doc: unknown) {
   if (was !== up) {
     gatewayUp.set(name, up);
     const how = up
-      ? `up on ${d.link ?? "an unknown link"}, firmware ${d.firmware ?? "unknown"}, CAN ${
+      ? `up on ${d.link ?? "an unknown link"}${d.ssid ? ` (${d.ssid})` : ""}, firmware ${
+          d.firmware ?? "unknown"
+        }, CAN ${
           d.can_init === false ? "not started" : "started"
         }${
           typeof d.can_recoveries === "number" && d.can_recoveries > 0
@@ -214,6 +216,7 @@ function handleGatewayStatus(doc: unknown) {
   notifier.observeGateway(name, up, Date.now(), {
     firmware: typeof d.firmware === "string" ? d.firmware : null,
     link: typeof d.link === "string" ? d.link : null,
+    ssid: typeof d.ssid === "string" && d.ssid ? d.ssid : null,
     canInit: typeof d.can_init === "boolean" ? d.can_init : null,
     bmsAgeMs: typeof d.bms_age_ms === "number" ? d.bms_age_ms : null,
     canRecoveries: typeof d.can_recoveries === "number" ? d.can_recoveries : null,

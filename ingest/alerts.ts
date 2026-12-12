@@ -261,6 +261,8 @@ export class AlertEngine {
       at: number;
       firmware: string | null;
       link: string | null;
+      /** The network it is actually on — the site's, or the hotspot. */
+      ssid: string | null;
       canInit: boolean | null;
       bmsAgeMs: number | null;
       /**
@@ -395,6 +397,8 @@ export class AlertEngine {
     info: {
       firmware: string | null;
       link: string | null;
+      /** The network it is actually on — the site's, or the hotspot. */
+      ssid: string | null;
       canInit: boolean | null;
       bmsAgeMs: number | null;
       canRecoveries: number | null;

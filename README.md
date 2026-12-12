@@ -346,6 +346,24 @@ a reading of the supplier's source.
 Firmware older than 1.3.0 sends no status, so nothing changes for it: those
 packs still raise plain `offline`, as before.
 
+`ssid` says which network the board actually joined — the site's or the
+commissioning hotspot — which is the only question that matters while
+someone is standing next to it.
+
+### Moving a pack to another site
+
+NVS wins over the compiled default, which strands a provisioned board the
+moment it moves: it retries the old site's SSID for ever and never looks
+for the hotspot, because its NVS is not empty. With no SIM that is a USB
+cable at the customer's site, and moving a pack between sites is normal
+rather than exceptional.
+
+So from 1.3.3 the Wi-Fi retry alternates: about a minute on the stored
+network, then about a minute on the commissioning hotspot, until one
+answers. The stored network is still tried first and most often — a router
+rebooting should not send a board wandering off — but the hotspot is always
+reachable, which means a board can always be re-provisioned in the field.
+
 **The topic has to be in the broker ACL**, for the device to write and ingest
 to read:
 

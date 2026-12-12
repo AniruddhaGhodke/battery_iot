@@ -166,6 +166,7 @@ export class Notifier {
     info: {
       firmware: string | null;
       link: string | null;
+      ssid: string | null;
       canInit: boolean | null;
       bmsAgeMs: number | null;
       canRecoveries: number | null;
