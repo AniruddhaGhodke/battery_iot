@@ -196,6 +196,8 @@ payload unchanged (schema 2, see [Payload](#payload)).
 | `CONFIG_SET_TOPIC` / `CONFIG_ACK_TOPIC` | `emspl/a7f3c2/{slug}/config/set` / `…/ack` | Topic templates; `{slug}` is the pack's own segment |
 | `CONFIG_ACK_TIMEOUT_S` | 20 | No acknowledgement within this and the request is given up on |
 | `CONFIG_RESTART_GRACE_S` | 120 | How long telemetry may take to return after an acknowledged restart |
+| `ALERT_BMS_SILENT_MIN` | 5 | Minutes without a reading, while the gateway is still checking in, before the BMS is called silent |
+| `ALERT_GATEWAY_FRESH_S` | 90 | How long a gateway's heartbeat counts as current. Two missed ones (they come every 30 s) and the pack is judged by silence again |
 | `CONFIG_VERIFY_TIMEOUT_S` | 120 | How long a BMS setpoint write waits for the pack to broadcast the new value back |
 | `CONTROL_VERIFY_TIMEOUT_S` | 30 | How long a channel switch waits for the pack to report the new state |
 | `CONFIG_VERIFY_READINGS` | 2 | Reports the pack must make, still disagreeing, before a write counts as refused rather than unproven |
@@ -304,6 +306,46 @@ network, say — arrives as `unknown` and is treated as an administrator,
 because a limited role is the wrong thing to infer from a missing header. The
 compose network not being reachable from outside is what keeps that honest.
 
+### Two kinds of silence
+
+A pack that sends nothing used to mean one thing: `offline`. It actually
+covers two situations that need opposite responses.
+
+| What is true | What you see |
+| --- | --- |
+| The gateway is reachable, the BMS is not | **BMS not reporting (gateway online)** |
+| Nothing is heard from the board at all | **Pack offline** |
+
+They are mutually exclusive — one situation, one alert — and the first is
+far more common than it looks: a BMS switched off at the pack, asleep at low
+charge, or unplugged from the CAN bus leaves a perfectly healthy gateway
+with nothing to send. The firmware only publishes telemetry when it has a
+BMS frame less than 3 s old (`main.cpp`, "Publish actual JSON only with
+recent valid BMS data"), so a silent BMS silences the board completely.
+
+What makes the distinction possible is a second topic, `…/{slug}/status`,
+which is about the **gateway** rather than the battery:
+
+```json
+{ "device_uid": "C070AAD5D8C4", "device_id": "jalgav2", "gateway": "up",
+  "firmware": "1.3.0", "link": "wifi", "can_init": true,
+  "bms_age_ms": 740, "uptime_s": 18422 }
+```
+
+Retained, published every 30 s, and backed by an MQTT last will so the
+broker publishes `{"gateway":"down"}` the moment the board drops rather than
+leaving the server to infer it. Roughly 20 kB a day, which is nothing even
+on a SIM.
+
+It also carries the three things that are otherwise unknowable while
+telemetry is stopped: which firmware is running, which link it is on, and
+whether the CAN controller started. On 11 December `jalgav2` had its BMS
+switched off on site, and establishing those three facts took an evening and
+a reading of the supplier's source.
+
+Firmware older than 1.3.0 sends no status, so nothing changes for it: those
+packs still raise plain `offline`, as before.
+
 ### Giving up on a request
 
 "Stop waiting" on /settings closes an open request and frees the pack for
@@ -357,6 +399,7 @@ Ingest sends a WhatsApp message to everyone in `ALERT_RECIPIENTS` when:
 | Temperature near the trip point | any sensor within `ALERT_TEMP_MARGIN_C` (5 °C) of the pack's own over-temperature setpoint, for 30 s | back below it |
 | Temperature climbing fast | any sensor up `ALERT_TEMP_RISE_C` (5 °C) inside `ALERT_TEMP_RISE_WINDOW_S` (60 s), raised on sight | the climb stops |
 | Current near the trip point | charge or discharge within `ALERT_CURRENT_MARGIN_PCT` (10 %) of the pack's own over-current setpoint, for 10 s. Off until a pack reports one, unless `ALERT_CURRENT_FALLBACK_A` is set | back below it |
+| BMS not reporting, gateway online | the gateway's own heartbeat is current but no reading has arrived for `ALERT_BMS_SILENT_MIN` (5 min) | a reading arrives |
 | Cell near the over-discharge cut-off | the lowest reporting cell within `ALERT_CELL_LOW_MARGIN_MV` (100 mV) of the pack's own cut-off, for 10 s, and never below `ALERT_CELL_LOW_FLOOR_MV` (2.50 V) | back above it |
 | Pack offline | no reading for `ALERT_OFFLINE_MIN` (10 min) | the next reading ("back online") |
 | MQTT broker unreachable | ingest disconnected for 3 min | connected for 60 s |

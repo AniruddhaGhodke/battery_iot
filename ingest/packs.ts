@@ -183,6 +183,14 @@ export class PackRegistry {
     return e && e.enabled ? { packId: e.id, slug: e.slug, uid: e.uid } : null;
   }
 
+  /** The enabled pack a hardware UID belongs to, by its device_id. */
+  resolveUid(uid: string): { deviceId: string } | null {
+    const e = this.byUid.get(uid);
+    if (!e || !e.enabled) return null;
+    for (const [deviceId, entry] of this.byDevice) if (entry === e) return { deviceId };
+    return null;
+  }
+
   /** device_ids of enabled packs (the alert engine watches these for silence). */
   enabledDevices(): string[] {
     return [...this.byDevice].filter(([, e]) => e.enabled).map(([d]) => d);

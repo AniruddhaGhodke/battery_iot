@@ -38,6 +38,8 @@ const OPTS: AlertOptions = {
   tempRiseDebounceMs: 0,
   clearMs: 60 * S,
   offlineMs: 10 * MIN,
+  bmsSilentMs: 5 * MIN,
+  gatewayFreshMs: 90 * S,
   systemDownMs: 3 * MIN,
   spreadMv: 100,
   spreadClearMv: 0,
@@ -882,3 +884,113 @@ describe("a restart we asked for, while the pack is already silent", () => {
     assert.deepEqual(e.active(), []);
   });
 });
+
+describe("a gateway that is fine while its BMS is not", () => {
+  const GW = { firmware: "1.3.0", link: "wifi", canInit: true, bmsAgeMs: 0 };
+
+  /** Ticks without readings; optionally keeps the gateway heartbeat alive. */
+  function quiet(e: AlertEngine, from: number, to: number, heartbeat: boolean) {
+    const out = [];
+    for (let t = from; t < to; t += 30 * S) {
+      if (heartbeat) e.observeGateway("P1", true, t, GW);
+      out.push(...e.tick(t, ["P1"], OK));
+    }
+    return out;
+  }
+
+  it("says the BMS is silent, not that the pack is offline", () => {
+    // 11 December: the BMS was switched off at the pack. The board was
+    // online the whole time and answered commands in 42 ms.
+    const e = new AlertEngine(OPTS, T0);
+    e.observe(reading(T0), T0);
+    e.observeGateway("P1", true, T0, GW);
+
+    const ev = quiet(e, T0 + S, T0 + 20 * MIN, true);
+    const raised = ev.filter((x) => x.kind === "raised");
+    assert.deepEqual(
+      raised.map((x) => x.condition),
+      ["bms:silent"],
+      "one alert, and it is the one that names the real problem",
+    );
+    assert.match(raised[0].detail, /gateway is online/);
+    assert.match(raised[0].detail, /switched on/);
+  });
+
+  it("still calls it offline when the gateway stops reporting too", () => {
+    const e = new AlertEngine(OPTS, T0);
+    e.observe(reading(T0), T0);
+    const ev = quiet(e, T0 + S, T0 + 20 * MIN, false);
+    assert.deepEqual(
+      ev.filter((x) => x.kind === "raised").map((x) => x.condition),
+      ["offline"],
+    );
+  });
+
+  it("changes its mind when the gateway goes too", () => {
+    // The BMS is switched off, then the board loses power as well. The
+    // story changes, and so should the alert.
+    const e = new AlertEngine(AlertEngineOpts(), T0);
+    e.observe(reading(T0), T0);
+    const first = quiet(e, T0 + S, T0 + 20 * MIN, true);
+    assert.deepEqual(first.filter((x) => x.kind === "raised").map((x) => x.condition), [
+      "bms:silent",
+    ]);
+
+    // No more heartbeats. Past gatewayFreshMs it is simply gone.
+    const then = quiet(e, T0 + 20 * MIN, T0 + 40 * MIN, false);
+    // Both happen; which lands first within a tick is not something the
+    // engine promises, and nothing downstream depends on it.
+    assert.deepEqual(
+      then.map((x) => `${x.kind}:${x.condition}`).sort(),
+      ["cleared:bms:silent", "raised:offline"],
+    );
+  });
+
+  it("takes the last will as the gateway being gone, not as a heartbeat", () => {
+    const e = new AlertEngine(AlertEngineOpts(), T0);
+    e.observe(reading(T0), T0);
+    e.observeGateway("P1", true, T0, GW);
+    // The broker publishes the will when the board drops.
+    e.observeGateway("P1", false, T0 + MIN, GW);
+    const ev = quiet(e, T0 + MIN, T0 + 20 * MIN, false);
+    assert.deepEqual(
+      ev.filter((x) => x.kind === "raised").map((x) => x.condition),
+      ["offline"],
+    );
+  });
+
+  it("raises nothing at all while readings keep arriving", () => {
+    const e = new AlertEngine(AlertEngineOpts(), T0);
+    const ev = [];
+    for (let t = T0; t < T0 + 30 * MIN; t += 20 * S) {
+      e.observeGateway("P1", true, t, GW);
+      ev.push(...e.observe(reading(t), t), ...e.tick(t, ["P1"], OK));
+    }
+    assert.deepEqual(ev, []);
+  });
+
+  it("clears once the BMS comes back", () => {
+    const e = new AlertEngine(AlertEngineOpts(), T0);
+    e.observe(reading(T0), T0);
+    quiet(e, T0 + S, T0 + 20 * MIN, true);
+
+    // Clears are held for clearMs like every other condition, so the
+    // readings have to keep coming for a while before it is called off.
+    const back = T0 + 20 * MIN;
+    const ev = [];
+    for (let t = back; t < back + 5 * MIN; t += 20 * S) {
+      e.observeGateway("P1", true, t, GW);
+      ev.push(...e.observe(reading(t), t), ...e.tick(t, ["P1"], OK));
+    }
+    assert.deepEqual(
+      ev.map((x) => `${x.kind}:${x.condition}`),
+      ["cleared:bms:silent"],
+    );
+    assert.deepEqual(e.active(), []);
+  });
+});
+
+/** A fresh options object, so one test's engine cannot affect another's. */
+function AlertEngineOpts() {
+  return { ...OPTS };
+}

@@ -158,6 +158,16 @@ export class Notifier {
     console.log(`[alerts] WhatsApp ${mode}; ${restored.length} alert(s) restored`);
   }
 
+  /** See AlertEngine.observeGateway. */
+  observeGateway(
+    pack: string,
+    up: boolean,
+    now: number,
+    info: { firmware: string | null; link: string | null; canInit: boolean | null; bmsAgeMs: number | null },
+  ) {
+    if (this.engine) this.engine.observeGateway(pack, up, now, info);
+  }
+
   /** See AlertEngine.noteOwnWrite. */
   noteOwnWrite(pack: string) {
     if (this.engine) this.engine.noteOwnWrite(pack);

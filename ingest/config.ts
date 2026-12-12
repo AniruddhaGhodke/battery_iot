@@ -68,6 +68,10 @@ export const config = {
     // HTTPS itself; we only tell it where and what hash to expect.
     otaCommandTopic: process.env.OTA_COMMAND_TOPIC || "emspl/a7f3c2/{slug}/ota/command",
     otaStatusTopic: process.env.OTA_STATUS_TOPIC || "emspl/a7f3c2/{slug}/ota/status",
+    // What the gateway says about itself, as opposed to about the battery.
+    // Retained and published every 30 s, so "the board is there" survives
+    // the BMS being switched off.
+    gatewayStatusTopic: process.env.GATEWAY_STATUS_TOPIC || "emspl/a7f3c2/{slug}/status",
     // Where the dashboard serves images from. Must be the public HTTPS name:
     // the device checks the scheme and pins the CA, so an internal address or
     // an http:// URL is refused before anything is downloaded.
@@ -133,6 +137,8 @@ export const config = {
     tempRiseDebounceMs: int(process.env.ALERT_TEMP_RISE_DEBOUNCE_S, 0) * 1000,
     clearMs: int(process.env.ALERT_CLEAR_S, 60) * 1000,
     offlineMs: int(process.env.ALERT_OFFLINE_MIN, 10) * 60_000,
+    bmsSilentMs: int(process.env.ALERT_BMS_SILENT_MIN, 5) * 60_000,
+    gatewayFreshMs: int(process.env.ALERT_GATEWAY_FRESH_S, 90) * 1_000,
     systemDownMs: int(process.env.ALERT_SYSTEM_DOWN_MIN, 3) * 60_000,
     spreadMv: int(process.env.ALERT_SPREAD_MV, 100),
     // 0 keeps the default of 80 % of the raise threshold.

@@ -117,11 +117,13 @@ const SLUG_INDEX = config.mqttTopic.split("/").indexOf("+");
 const ACK_SUBSCRIPTION = subscriptionFor(config.remoteConfig.ackTopic);
 const CONTROL_ACK_SUBSCRIPTION = subscriptionFor(config.remoteConfig.controlAckTopic);
 const OTA_STATUS_SUBSCRIPTION = subscriptionFor(config.remoteConfig.otaStatusTopic);
+const GATEWAY_STATUS_SUBSCRIPTION = subscriptionFor(config.remoteConfig.gatewayStatusTopic);
 const SUBSCRIPTIONS = [
   config.mqttTopic,
   ACK_SUBSCRIPTION,
   CONTROL_ACK_SUBSCRIPTION,
   OTA_STATUS_SUBSCRIPTION,
+  GATEWAY_STATUS_SUBSCRIPTION,
 ];
 
 /** Does this topic match a "prefix{slug}suffix" template? */
@@ -143,7 +145,52 @@ function isOtaStatusTopic(topic: string): boolean {
   return matchesTemplate(config.remoteConfig.otaStatusTopic, topic);
 }
 
+/**
+ * The gateway talking about itself.
+ *
+ * Checked before the OTA topic would be, because "…/ota/status" also ends
+ * in "status" and the gateway template is the looser of the two.
+ */
+function isGatewayStatusTopic(topic: string): boolean {
+  return (
+    !isOtaStatusTopic(topic) && matchesTemplate(config.remoteConfig.gatewayStatusTopic, topic)
+  );
+}
+
 let configs: ConfigManager | undefined;
+
+/**
+ * A gateway's own report, which arrives whether or not the BMS is talking.
+ *
+ * This is the whole point of the topic: a board with its BMS switched off
+ * and a board that has fallen off the network both send no telemetry. One
+ * needs nobody, the other needs an engineer, and before this there was no
+ * way to tell them apart without reading broker logs.
+ *
+ * The payload is the gateway's claim about itself, so it is trusted only
+ * for what it is: evidence the board is powered and connected. It is
+ * never used as evidence about the battery.
+ */
+function handleGatewayStatus(doc: unknown) {
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return;
+  const d = doc as Record<string, unknown>;
+  const uid = typeof d.device_uid === "string" ? d.device_uid.toUpperCase() : null;
+  const deviceId = typeof d.device_id === "string" ? d.device_id : null;
+  const byUid = uid ? packs.resolveUid(uid) : null;
+  const name = byUid?.deviceId ?? (deviceId && packs.resolve(deviceId) ? deviceId : null);
+  if (!name) return;
+
+  // A last will, published by the broker on our behalf when the board
+  // dropped. It says the gateway is gone, which is the opposite of the
+  // heartbeat and must not be read as one.
+  const up = d.gateway !== "down";
+  notifier.observeGateway(name, up, Date.now(), {
+    firmware: typeof d.firmware === "string" ? d.firmware : null,
+    link: typeof d.link === "string" ? d.link : null,
+    canInit: typeof d.can_init === "boolean" ? d.can_init : null,
+    bmsAgeMs: typeof d.bms_age_ms === "number" ? d.bms_age_ms : null,
+  });
+}
 
 // The pack's last reported current, for the control interlock: the channel is
 // not opened while the pack is carrying load (lib/pack-control.ts).
@@ -217,6 +264,10 @@ function handleMessage(topic: string, payload: Buffer) {
   }
   if (isOtaStatusTopic(topic)) {
     configs?.handleOtaStatus(topic, doc);
+    return;
+  }
+  if (isGatewayStatusTopic(topic)) {
+    handleGatewayStatus(doc);
     return;
   }
   const deviceId =

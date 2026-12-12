@@ -42,6 +42,8 @@ export function conditionLabel(condition: string): string {
       return "Cell near the over-discharge cut-off";
     case "offline":
       return "Pack offline";
+    case "bms:silent":
+      return "BMS not reporting (gateway online)";
     case "system:mqtt":
       return "MQTT broker unreachable";
     case "system:db":

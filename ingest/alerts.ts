@@ -23,7 +23,8 @@
  *   temp:rise      a sensor is climbing fast, at any temperature
  *   current:high   current is near the BMS's own over-current trip
  *   cell:low       a cell is near the BMS's own over-discharge cut-off
- *   offline        no reading from a pack for offlineMs
+ *   offline        nothing at all from a pack for offlineMs
+ *   bms:silent     the gateway is reporting in, but the BMS is not
  *   system:mqtt    ingest has lost the MQTT broker
  *   system:db      the database refuses writes; readings pile up in memory
  */
@@ -146,6 +147,23 @@ export type AlertOptions = {
   clearMs: number;
   /** No reading for this long = offline. */
   offlineMs: number;
+  /**
+   * No reading for this long, while the gateway is still checking in, =
+   * the BMS has stopped talking.
+   *
+   * Shorter than offlineMs because this is a narrower claim and a surer
+   * one: we are not inferring anything from silence, we are being told
+   * the board is fine and the battery is not.
+   */
+  bmsSilentMs: number;
+  /**
+   * How long a gateway's own heartbeat stays good for.
+   *
+   * It arrives every 30 s, so two missed ones means it is gone — and from
+   * that moment the pack is judged by silence again, as it was before any
+   * of this existed.
+   */
+  gatewayFreshMs: number;
   /** MQTT or database down this long = system alert. */
   systemDownMs: number;
   /** Raise cell:spread at this many mV. */
@@ -237,6 +255,10 @@ export class AlertEngine {
   private lastReading = new Map<string, Reading>();
   /** Keys restored as active from the database, not yet re-confirmed. */
   private restored = new Set<string>();
+  private gatewaySeen = new Map<
+    string,
+    { at: number; firmware: string | null; link: string | null; canInit: boolean | null; bmsAgeMs: number | null }
+  >();
   /**
    * Packs we have told to restart, and until when. A deliberate
    * configuration change must not raise an offline alert.
@@ -342,6 +364,28 @@ export class AlertEngine {
    */
   expectSilence(pack: string, untilMs: number) {
     this.expectedSilence.set(pack, untilMs);
+  }
+
+  /**
+   * A gateway's own heartbeat, or its last will.
+   *
+   * Kept apart from lastSeen, which only a reading moves. Conflating them
+   * would make a healthy gateway look like a healthy pack, which is the
+   * confusion this whole topic exists to end.
+   */
+  observeGateway(
+    pack: string,
+    up: boolean,
+    now: number,
+    info: { firmware: string | null; link: string | null; canInit: boolean | null; bmsAgeMs: number | null },
+  ) {
+    if (up) this.gatewaySeen.set(pack, { at: now, ...info });
+    else this.gatewaySeen.delete(pack);
+  }
+
+  /** What a gateway last said about itself, for /status and the dashboard. */
+  gateway(pack: string) {
+    return this.gatewaySeen.get(pack) ?? null;
   }
 
   /** Raised conditions, for /status. */
@@ -651,9 +695,39 @@ export class AlertEngine {
       // moves lastSeen — so the "resumed" wording is true whenever it
       // appears.
       const alreadyRaised = this.states.get(key)?.truth === true;
-      const offline = silent && (!restarting || alreadyRaised);
       const last = seen ?? this.startedAt;
+
+      // Two different silences, and only one of them needs an engineer.
+      //
+      // A gateway that is checking in while no readings arrive means the
+      // board, its network and its CAN controller are all fine and the
+      // BMS has stopped talking — switched off at the pack, asleep, or
+      // disconnected from the bus. A gateway that has gone quiet too
+      // means we know nothing at all.
+      //
+      // Before the gateway said anything about itself these looked
+      // identical, and on 11 December telling them apart took an evening
+      // and a reading of the firmware source.
+      const gw = this.gatewaySeen.get(pack);
+      const gatewayUp = gw !== undefined && now - gw.at <= this.opts.gatewayFreshMs;
+      const bmsSilent =
+        gatewayUp && now - (seen ?? this.startedAt) >= this.opts.bmsSilentMs && !restarting;
+
+      // Mutually exclusive: one situation, one alert. Raising both would
+      // send two messages about one pack and leave the reader deciding
+      // which to believe.
+      const offline = silent && !gatewayUp && (!restarting || alreadyRaised);
+
       this.setTruth(pack, "offline", offline, seen === undefined ? `No data since ingest started at ${clock(last)}.` : `No data since ${clock(last)}.`, now);
+      this.setTruth(
+        pack,
+        "bms:silent",
+        bmsSilent,
+        `The gateway is online${gw?.link ? ` on ${gw.link}` : ""}${
+          gw?.canInit === false ? ", but its CAN controller did not start" : ""
+        }, and has had nothing from the BMS since ${clock(last)}. Check whether the BMS is switched on.`,
+        now,
+      );
     }
     this.setTruth(null, "system:mqtt", !sys.mqttConnected, sys.mqttError ? `Error: ${sys.mqttError}` : "Disconnected from the broker.", now);
     this.setTruth(
