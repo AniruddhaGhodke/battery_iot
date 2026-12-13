@@ -93,11 +93,25 @@ ssh -i "$KEY" "$HOST" "cd $DIR && export TAG=$TAG && docker compose pull && dock
 # did not land, and the symptom was a page that had been added but
 # answered as though it did not exist.
 #
-# A reload rather than a restart: it is graceful, and the config has
-# already been validated above, so this should not fail. If it does, the
-# containers are up and serving the previous config, which is why this
-# reports loudly rather than carrying on quietly.
-ssh -i "$KEY" "$HOST" "cd $DIR && docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile" \
-  || { echo "Caddy did not reload; it is still serving the previous config." >&2; exit 1; }
+# Recreate rather than `caddy reload`. Reload was tried and locked
+# everyone out of the dashboard: the Caddyfile's {$BASIC_AUTH_HASH} and
+# friends are substituted when the config is adapted, by whichever
+# process adapts it, and the reload resolved them to empty. basic_auth
+# with an empty hash rejects every password, correct ones included, so
+# the site asked for credentials and refused them in a loop.
+#
+# Recreating starts the container from the compose definition, which is
+# the one place those variables are known to be right — it is how the
+# container came up in the first place. It costs a second or two of
+# downtime in a deploy that already recreates web and ingest.
+ssh -i "$KEY" "$HOST" "cd $DIR && export TAG=$TAG && docker compose up -d --force-recreate caddy" \
+  || { echo "Caddy did not come back up; the dashboard is down." >&2; exit 1; }
+
+# Check that Caddy can actually admit somebody, by reading the config it
+# is running rather than the file we hope it read. See the script for
+# what this catches and why a request to the site cannot catch it.
+scp -i "$KEY" deploy/check-caddy-auth.py "$HOST:$DIR/check-caddy-auth.py"
+ssh -i "$KEY" "$HOST" "cd $DIR && docker compose exec -T caddy wget -qO- http://localhost:2019/config/ | python3 check-caddy-auth.py" \
+  || { echo "Deployed, but the dashboard will refuse every login. Fix this now." >&2; exit 1; }
 
 ssh -i "$KEY" "$HOST" "cd $DIR && docker image prune -f && docker compose ps"
