@@ -81,4 +81,23 @@ ssh -i "$KEY" "$HOST" "cd $DIR && touch customers.caddy"
 ssh -i "$KEY" "$HOST" "cd $DIR && docker compose run --rm --no-deps --entrypoint caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile" \
   || { echo "Caddy rejected the config; nothing was changed." >&2; exit 1; }
 
-ssh -i "$KEY" "$HOST" "cd $DIR && export TAG=$TAG && docker compose pull && docker compose up -d --remove-orphans && docker image prune -f && docker compose ps"
+ssh -i "$KEY" "$HOST" "cd $DIR && export TAG=$TAG && docker compose pull && docker compose up -d --remove-orphans"
+
+# Make Caddy read the Caddyfile we just copied.
+#
+# The Caddyfile is bind-mounted, so changing it changes nothing about the
+# service definition and `up -d` leaves the container running with the
+# config it loaded at start. Earlier Caddyfile changes only took effect
+# because something else — a new volume, a new environment variable —
+# happened to force a recreate. One that changed only the file silently
+# did not land, and the symptom was a page that had been added but
+# answered as though it did not exist.
+#
+# A reload rather than a restart: it is graceful, and the config has
+# already been validated above, so this should not fail. If it does, the
+# containers are up and serving the previous config, which is why this
+# reports loudly rather than carrying on quietly.
+ssh -i "$KEY" "$HOST" "cd $DIR && docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile" \
+  || { echo "Caddy did not reload; it is still serving the previous config." >&2; exit 1; }
+
+ssh -i "$KEY" "$HOST" "cd $DIR && docker image prune -f && docker compose ps"
