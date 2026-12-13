@@ -19,6 +19,39 @@ function loggedOutBlock(): string {
   throw new Error("unbalanced braces in the signed-out handle block");
 }
 
+describe("basic auth realms", () => {
+  // A browser caches one credential per origin and realm. Two logins
+  // that need different users must therefore sit in different realms,
+  // or each one overwrites the other and the site asks for a password
+  // on every page in turn. That is what a shared "restricted" realm
+  // did here: signing in to commissioning logged you out of the
+  // dashboard, and signing back in logged you out of commissioning.
+  const realms = [...caddyfile.matchAll(/basic_auth\s+bcrypt\s+"([^"]+)"/g)].map((m) => m[1]);
+
+  it("gives every basic_auth an explicit realm", () => {
+    const blocks = [...caddyfile.matchAll(/^\s*basic_auth\b.*$/gm)].map((m) => m[0]);
+    const withoutRealm = blocks.filter((b) => !/bcrypt\s+"[^"]+"/.test(b));
+    assert.deepEqual(withoutRealm, [], "a basic_auth without a realm falls back to the shared default");
+  });
+
+  it("keeps the dashboard and commissioning in separate realms", () => {
+    const dashboard = realms.filter((r) => /dashboard/i.test(r));
+    const commissioning = realms.filter((r) => /commission/i.test(r));
+    assert.ok(dashboard.length > 0, "no dashboard realm found");
+    assert.ok(commissioning.length > 0, "no commissioning realm found");
+    for (const d of dashboard) {
+      assert.equal(commissioning.includes(d), false, `${d} is used for both logins`);
+    }
+  });
+
+  it("uses one realm for both commissioning paths", () => {
+    // The page and the endpoint it posts to are one protection space;
+    // separate realms there would prompt twice for the same login.
+    const commissioning = new Set(realms.filter((r) => /commission/i.test(r)));
+    assert.equal(commissioning.size, 1);
+  });
+});
+
 describe("the signed-out page", () => {
   it("is served without any basic_auth", () => {
     // The whole point of the page: somewhere to land that does not

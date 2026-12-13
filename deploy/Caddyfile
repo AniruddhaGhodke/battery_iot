@@ -38,13 +38,13 @@
 	# sent to the app, and the app holds no copy of the hash — writing our
 	# own password check is the thing most worth not doing.
 	handle /commission* {
-		basic_auth {
+		basic_auth bcrypt "Exergi commissioning" {
 			{$COMMISSION_AUTH_USER} {$COMMISSION_AUTH_HASH}
 		}
 		reverse_proxy web:3100
 	}
 	handle /api/commission* {
-		basic_auth {
+		basic_auth bcrypt "Exergi commissioning" {
 			{$COMMISSION_AUTH_USER} {$COMMISSION_AUTH_HASH}
 		}
 		reverse_proxy web:3100
@@ -65,7 +65,7 @@
 	}
 
 	handle {
-		basic_auth {
+		basic_auth bcrypt "Exergi battery dashboard" {
 			{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
 			# Customer logins, one "name hash" line each, in a file kept
 			# on the droplet rather than in git. They are added one at a
