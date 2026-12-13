@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { orderingTime, parseReading, PayloadError } from "../lib/telemetry.ts";
+import { orderingTime, parseReading, PayloadError, signedCurrent } from "../lib/telemetry.ts";
+import { currentStage } from "../lib/format.ts";
 import { toRow, Writer } from "../ingest/writer.ts";
 
 const NOW = Date.UTC(2026, 9, 3, 12, 0, 0);
@@ -329,5 +330,59 @@ describe("the ceiling above which a cell is not a reading", () => {
     const cells = { cell_voltages_v: [3.3, 4.2, 3.3, 3.3] };
     assert.deepEqual(parseReading(payload({}, cells), "P", "t", NOW).silentCells, [2]);
     assert.deepEqual(parseReading(payload({}, cells), "P", "t", NOW, 300, 2, 4.5).silentCells, []);
+  });
+});
+
+describe("current polarity", () => {
+  // Firmware up to 1.3.3 read BMS status bit 7 ("Current polarity") as
+  // "discharging" and had it backwards: it published charge as negative.
+  // 1.3.4 fixes the reading and publishes schema 3. Both kinds of board can
+  // be on the broker at once, so the sign is normalised by schema.
+  const amps = (a: number, schema: number) =>
+    parseReading(payload({ schema }, { total_current_a: a }), "P", "t", NOW).current;
+
+  it("flips the sign on schema 2 and earlier", () => {
+    // The old firmware sent -2.5 while the pack was charging.
+    assert.equal(amps(-2.5, 2), 2.5);
+    assert.equal(amps(2.5, 2), -2.5);
+    assert.equal(amps(-2.5, 1), 2.5);
+  });
+
+  it("trusts schema 3 and later", () => {
+    assert.equal(amps(-2.5, 3), -2.5);
+    assert.equal(amps(2.5, 3), 2.5);
+    assert.equal(amps(-2.5, 4), -2.5);
+  });
+
+  it("never produces negative zero, which would read as a discharge", () => {
+    assert.equal(Object.is(amps(0, 2), -0), false);
+    assert.equal(amps(0, 2), 0);
+    assert.equal(currentStage(amps(0, 2)), "idle");
+  });
+
+  it("leaves a missing current missing rather than flipping null to zero", () => {
+    assert.equal(amps(null as unknown as number, 2), null);
+    assert.equal(signedCurrent(null, 2), null);
+  });
+
+  it("labels a charging pack as charging on both schemas", () => {
+    // Same physical pack, same direction, two firmware generations.
+    assert.equal(currentStage(amps(-9, 2)), "charging");
+    assert.equal(currentStage(amps(9, 3)), "charging");
+    assert.equal(currentStage(amps(9, 2)), "discharging");
+    assert.equal(currentStage(amps(-9, 3)), "discharging");
+  });
+
+  it("carries the corrected sign into power", () => {
+    // power = voltage x current, so it inherits the fix. A charging pack
+    // must not be shown drawing power.
+    const r = parseReading(
+      payload({ schema: 2 }, { total_voltage_v: 200, total_current_a: -10 }),
+      "P",
+      "t",
+      NOW,
+    );
+    assert.equal(r.current, 10);
+    assert.equal(r.power, 2000);
   });
 });

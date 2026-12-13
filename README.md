@@ -1257,12 +1257,12 @@ use it; `/?range=7d` opens a range directly.
 
 ## Payload
 
-The device's JSON, schema 2:
+The device's JSON, schema 3:
 
 ```json
 {
   "device_id": "EM_PACK_16S_03",
-  "schema": 2,
+  "schema": 3,
   "unix_timestamp": 1790501119,
   "system_status": "ONLINE",
   "telemetry": {
@@ -1285,6 +1285,27 @@ The device's JSON, schema 2:
   message.
 - Optional fields for the next firmware: `time_ok` (clock is NTP-synced),
   `replay` (sent from the offline buffer), `seq` (per-boot counter).
+
+**Current sign: positive is charge, negative is discharge.** Everything
+downstream depends on it — `power` is `voltage * current`, the
+charging/idle/discharging label, and several of the diagnoses.
+
+Bit 7 of the BMS status word is documented only as "Current polarity"
+(Table 1 of the 192S CAN protocol), and the document never says which
+polarity the set bit means. Firmware up to **1.3.3 guessed wrong** and
+published charge as negative. It was caught on 13 December 2026, when the
+60S pack charged from 192 V to 202 V over five hours while the dashboard
+reported a negative current throughout.
+
+**1.3.4** reads the bit correctly and publishes **schema 3**. Payloads on
+schema 2 or below have their sign negated on the way in (`signedCurrent` in
+`lib/telemetry.ts`), so a board on old firmware — one reflashed to an older
+image, or returned from a shelf — still reads correctly without an update.
+Do not remove that normalisation on the grounds that the fleet is current.
+
+Rows written before the fix were corrected once by
+`db/migrations/011_current_polarity.sql`. That migration negates every row,
+so it must never be re-run by hand; `schema_migrations` is what stops it.
 
 **Time.** Readings are filed under **arrival time** unless the firmware sends
 `time_ok: true` and the device clock is plausible. Then device time is used,

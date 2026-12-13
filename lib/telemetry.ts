@@ -113,6 +113,30 @@ function measure(v: unknown): number | null {
   return n !== null && Math.abs(n) < MAX_MEASURE ? n : null;
 }
 
+/**
+ * The first schema that publishes current with the correct sign.
+ *
+ * Bit 7 of the BMS status word is documented only as "Current polarity",
+ * with no statement of which polarity the set bit means. Firmware up to
+ * 1.3.3 read it as "discharging" and had it backwards, so every payload it
+ * sent reports charge as negative and discharge as positive. Firmware 1.3.4
+ * fixes the reading and publishes schema 3.
+ *
+ * Old boards are still in the field, and one of them may be reflashed to an
+ * older image or come back from a shelf months from now, so the sign is
+ * normalised here by schema rather than by assuming the fleet is current.
+ * Everything downstream — power, the charging/discharging label, the
+ * diagnoses — reads the corrected value.
+ */
+const FIRST_SIGNED_CURRENT_SCHEMA = 3;
+
+export function signedCurrent(amps: number | null, schema: number): number | null {
+  if (amps === null) return null;
+  if (schema >= FIRST_SIGNED_CURRENT_SCHEMA) return amps;
+  // -0 would format as "-0.0 A" and read as a discharge.
+  return amps === 0 ? 0 : -amps;
+}
+
 /** Text Postgres accepts in text and jsonb: no NUL, no lone surrogates. */
 function cleanText(s: string): string {
   return s.replaceAll("\0", "").toWellFormed();
@@ -233,7 +257,7 @@ export function parseReading(
   if (!live.length) live = cells.filter((v) => v > 0);
 
   const voltage = measure(t.total_voltage_v);
-  const current = measure(t.total_current_a);
+  const current = signedCurrent(measure(t.total_current_a), num(d.schema) ?? 1);
 
   let cellMin = null,
     cellMax = null,

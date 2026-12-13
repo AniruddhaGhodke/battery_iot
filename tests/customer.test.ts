@@ -39,8 +39,11 @@ function reading() {
     {
       device_id: "jalgav2",
       device_uid: "C070AAD5D8C4",
-      firmware_version: "1.3.3",
-      schema: 2,
+      firmware_version: "1.3.4",
+      // Schema 3: the sign is already correct, so -12.5 here is a pack
+      // discharging. The legacy flip has its own tests in telemetry.test.ts;
+      // this fixture is about what a customer is shown, not about polarity.
+      schema: 3,
       unix_timestamp: NOW / 1000,
       system_status: "ONLINE",
       telemetry: {
