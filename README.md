@@ -1303,9 +1303,42 @@ schema 2 or below have their sign negated on the way in (`signedCurrent` in
 image, or returned from a shelf — still reads correctly without an update.
 Do not remove that normalisation on the grounds that the fleet is current.
 
-Rows written before the fix were corrected once by
-`db/migrations/011_current_polarity.sql`. That migration negates every row,
-so it must never be re-run by hand; `schema_migrations` is what stops it.
+**History was not rewritten.** Readings stored before the fix still have the
+old sign. `db/migrations/011_current_polarity.sql` records the cutoff in the
+`data_notes` table rather than correcting the rows, so a chart spanning that
+moment flips sign partway and the reason is on record.
+
+The first version of that migration did `update readings set current =
+-current, power = -power`, and it failed on the droplet:
+
+```
+migration 011_current_polarity.sql failed: tuple decompression limit exceeded by operation
+```
+
+`readings` has compressed chunks. Any DML touching them decompresses tuples
+first, TimescaleDB caps that per transaction, and every migration here runs
+inside one. Raising the cap would decompress the entire history into row
+storage in a single transaction on a 1 vCPU / 1 GB droplet — the failed
+attempt already cost several minutes of downtime, because `web` waits on
+`ingest` being healthy and `ingest` applies the migrations.
+
+To correct the history, if it is ever worth it:
+
+1. Check free disk first. Decompressed, the rows are several times larger.
+2. Work one chunk at a time, outside any transaction, from
+   `show_chunks('readings')`.
+3. Per chunk: `decompress_chunk()`, run the negation restricted to that
+   chunk, then `compress_chunk()` before moving to the next.
+4. Afterwards refresh both continuous aggregates — their min/max columns
+   swap places under negation, so they must be recomputed, not patched:
+
+```sql
+CALL refresh_continuous_aggregate('readings_1h', NULL, NULL);
+CALL refresh_continuous_aggregate('readings_1d', NULL, NULL);
+```
+
+None of that belongs in a migration, and none of it is needed for the
+dashboard to be correct from the cutoff onwards.
 
 **Time.** Readings are filed under **arrival time** unless the firmware sends
 `time_ok: true` and the device clock is plausible. Then device time is used,
