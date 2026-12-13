@@ -51,18 +51,17 @@
 	}
 
 	# Where signing out lands, deliberately outside every basic_auth block.
-	# There is no real logout in HTTP basic auth: the browser keeps sending
-	# the credential it has. The sign-out button replaces that credential
-	# with one Caddy rejects, and then needs somewhere to land that will not
-	# immediately challenge for a password — a prompt here would look like
-	# the sign out had failed.
+	# There is no real logout in HTTP basic auth: the browser holds the
+	# password and keeps sending it until it is closed. So this page says
+	# that plainly rather than claiming a session has ended.
 	#
-	# Answered by Caddy itself rather than proxied to the app, so the page
-	# pulls no scripts or stylesheets from behind the auth wall, which would
-	# 401 and leave it unstyled. It holds no data: a line of text and a link.
+	# It must not sit behind basic_auth, or arriving here would ask for the
+	# password again. And it is answered by Caddy itself rather than proxied
+	# to the app, so it pulls no scripts or stylesheets from behind the auth
+	# wall — those would 401 and leave it unstyled. It holds no data.
 	handle /logged-out {
 		header Content-Type "text/html; charset=utf-8"
-		respond `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Signed out</title></head><body style="margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f8f6;color:#1b1b1b;display:flex;align-items:center;justify-content:center;min-height:100vh"><main style="text-align:center;padding:40px 24px;max-width:430px"><h1 style="font-size:20px;margin:0 0 10px">Signed out</h1><p style="font-size:14px;line-height:1.5;color:#5a5a5a;margin:0 0 24px">You have been signed out of the battery dashboard. If your browser signs you straight back in, close the window to clear it.</p><a href="/" style="display:inline-block;border:1px solid #cfd8cf;border-radius:8px;padding:10px 18px;font-size:14px;color:#1b1b1b;text-decoration:none;background:#fff">Sign in again</a></main></body></html>` 200
+		respond `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Signed out</title></head><body style="margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f8f6;color:#1b1b1b;display:flex;align-items:center;justify-content:center;min-height:100vh"><main style="text-align:center;padding:40px 24px;max-width:460px"><h1 style="font-size:20px;margin:0 0 10px">Signed out</h1><p style="font-size:14px;line-height:1.55;color:#5a5a5a;margin:0 0 10px">You have left the dashboard. To finish signing out on a shared computer, <strong style="color:#1b1b1b">close the browser</strong> — it holds the password for this site until you do.</p><p style="font-size:13px;line-height:1.55;color:#7a7a7a;margin:0 0 24px">To sign in as someone else, close the browser first, or use a private window.</p><a href="/" style="display:inline-block;border:1px solid #cfd8cf;border-radius:8px;padding:10px 18px;font-size:14px;color:#1b1b1b;text-decoration:none;background:#fff">Back to the dashboard</a></main></body></html>` 200
 	}
 
 	handle {

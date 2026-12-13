@@ -280,20 +280,25 @@ The **Sign out** button in the dashboard header works for every login. What it
 does is worth knowing, because it is not quite what the word implies.
 
 HTTP basic auth has no logout. The browser holds the credential for the site
-and keeps sending it; nothing in the protocol asks it to forget. So the button
-sends one deliberately wrong credential, which the browser remembers in place
-of the good one, and then lands on `/logged-out` — a page Caddy answers itself,
-outside every `basic_auth` block, so it does not immediately ask for a password
-again.
+and keeps sending it until it is closed; nothing in the protocol asks it to
+forget. So the button takes the person off the dashboard to `/logged-out` — a
+page Caddy answers itself, outside every `basic_auth` block — and that page
+says plainly that closing the browser is what finishes the job.
 
-That works in Chrome, Edge and Firefox. **Safari often ignores it**, which is
-why the page tells the person to close the window if they are signed straight
-back in. Closing the window always works.
+It does not claim to have ended a session, because it has not.
+
+**A version that tried harder was removed, and should not be reintroduced
+without a way to test it.** It sent a deliberately wrong credential so the
+browser would remember that one instead. It did end the session — and it also
+left the browser resending the bad credential and refusing to prompt for a
+good one, so signing back in needed the browser quit anyway. A sign-out that
+locks you out is worse than no sign-out.
 
 If signing out needs to be dependable — most likely once customers are using
-this on phones — the answer is cookie sessions rather than basic auth. That
-moves password checking out of Caddy and into this app, which is a real
-decision and not a side effect of wanting a button, so it has not been taken.
+this on phones — the answer is cookie sessions rather than basic auth, where
+signing out is deleting a cookie. That moves password checking out of Caddy
+and into this app, which is a real decision and not a side effect of wanting
+a button, so it has not been taken.
 
 ### Customer logins
 

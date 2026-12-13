@@ -50,4 +50,11 @@ describe("the signed-out page", () => {
   it("offers a way back in", () => {
     assert.ok(loggedOutBlock().includes('href="/"'));
   });
+
+  it("tells the person what actually ends the session", () => {
+    // Basic auth keeps the password until the browser closes. The page
+    // has to say so: without it, someone on a shared machine walks away
+    // believing they have signed out when they have not.
+    assert.ok(/close the browser/i.test(loggedOutBlock()));
+  });
 });
