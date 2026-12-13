@@ -110,7 +110,9 @@ ssh -i "$KEY" "$HOST" "cd $DIR && export TAG=$TAG && docker compose up -d --forc
 # Check that Caddy can actually admit somebody, by reading the config it
 # is running rather than the file we hope it read. See the script for
 # what this catches and why a request to the site cannot catch it.
-scp -i "$KEY" deploy/check-caddy-auth.py "$HOST:$DIR/check-caddy-auth.py"
+# Bare filename: this script cd's into its own directory at the top, as
+# the Caddyfile and compose copies above do.
+scp -i "$KEY" check-caddy-auth.py "$HOST:$DIR/check-caddy-auth.py"
 ssh -i "$KEY" "$HOST" "cd $DIR && docker compose exec -T caddy wget -qO- http://localhost:2019/config/ | python3 check-caddy-auth.py" \
   || { echo "Deployed, but the dashboard will refuse every login. Fix this now." >&2; exit 1; }
 
