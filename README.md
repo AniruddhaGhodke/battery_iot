@@ -274,6 +274,27 @@ if it is missing, rather than handing Caddy an empty hash mid-deploy and
 finding out whether it still starts. To disable the login without removing
 it, set the hash to bcrypt of a random string you throw away.
 
+### Signing out
+
+The **Sign out** button in the dashboard header works for every login. What it
+does is worth knowing, because it is not quite what the word implies.
+
+HTTP basic auth has no logout. The browser holds the credential for the site
+and keeps sending it; nothing in the protocol asks it to forget. So the button
+sends one deliberately wrong credential, which the browser remembers in place
+of the good one, and then lands on `/logged-out` — a page Caddy answers itself,
+outside every `basic_auth` block, so it does not immediately ask for a password
+again.
+
+That works in Chrome, Edge and Firefox. **Safari often ignores it**, which is
+why the page tells the person to close the window if they are signed straight
+back in. Closing the window always works.
+
+If signing out needs to be dependable — most likely once customers are using
+this on phones — the answer is cookie sessions rather than basic auth. That
+moves password checking out of Caddy and into this app, which is a real
+decision and not a side effect of wanting a button, so it has not been taken.
+
 ### Customer logins
 
 A customer gets their own name and password and sees one screen: their own

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { History, PackDetail, PackSummary, Point } from "@/lib/data";
 import type { Status } from "@/lib/ingest-status";
 import type { Role } from "@/lib/auth";
+import { SignOut } from "@/components/SignOut";
 import { ago, currentStage, fmt, skew } from "@/lib/format";
 import { StatCard } from "./StatCard";
 import { Sparkline } from "./Sparkline";
@@ -200,6 +201,7 @@ export default function Dashboard({ role = "admin" }: { role?: Role }) {
               </a>
             </>
           )}
+          <SignOut />
           {customer ? (
             <CustomerBadge packs={packs} apiDown={apiDown} />
           ) : (
