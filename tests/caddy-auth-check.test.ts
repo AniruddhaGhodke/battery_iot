@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -157,6 +157,16 @@ EOF
     const r = runWrapper(() => "#!/bin/sh\nexit 1\n", { CADDY_CHECK_TRIES: "2" });
     assert.equal(r.status, CANNOT_CHECK);
     assert.match(r.stderr, /did not answer/);
+  });
+
+  it("asks for the admin API by IPv4 address, not by hostname", () => {
+    // Caddy's admin API binds 127.0.0.1 only. Busybox wget resolves
+    // localhost to ::1 first and gets "Connection refused", so with the
+    // hostname this check silently never read a config at all -- through
+    // two incidents. The literal address is the fix; keep it.
+    const src = readFileSync(join(DEPLOY, "check-caddy-auth.sh"), "utf8");
+    assert.match(src, /http:\/\/127\.0\.0\.1:2019\/config\//);
+    assert.doesNotMatch(src, /wget[^\n]*localhost:2019/);
   });
 
   it("still reports a genuinely broken config as broken", () => {

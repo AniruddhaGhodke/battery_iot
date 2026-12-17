@@ -294,10 +294,19 @@ Three exit codes, and the difference matters:
 
 1 and 2 used to share an exit code and a message. On 17 December a deploy
 asked Caddy for its config immediately after force-recreating the container,
-got nothing because the admin API was not listening yet, and announced that
-the dashboard would refuse every login. It was serving normally. Hence the
-wait, and hence the separate codes — **a check that cannot tell must say so
-rather than assume the worst.** Don't collapse them back.
+got nothing, and announced that the dashboard would refuse every login. It
+was serving normally. Hence the wait, and hence the separate codes — **a
+check that cannot tell must say so rather than assume the worst.** Don't
+collapse them back.
+
+**Ask for the admin API as `127.0.0.1`, never `localhost`.** Caddy binds it
+on IPv4 only — in the container, `netstat -ltn` shows `127.0.0.1:2019` while
+80 and 443 are on `:::`. Busybox `wget` tries `::1` first for the hostname
+and gets "Connection refused". With the hostname this check never once
+succeeded in reading a config: it was silent on 13 December, and on
+17 December the retry made it visible by waiting a full 30 seconds before
+giving up. Until that was fixed the lockout protection was inert — it had
+never run.
 
 ### Signing out
 

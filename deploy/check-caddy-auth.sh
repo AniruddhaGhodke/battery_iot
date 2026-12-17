@@ -24,7 +24,13 @@ delay=${CADDY_CHECK_DELAY:-2}
 
 i=1
 while [ "$i" -le "$tries" ]; do
-  config=$(docker compose exec -T caddy wget -qO- http://localhost:2019/config/ 2>/dev/null) || config=""
+  # 127.0.0.1, not localhost. Caddy's admin API binds IPv4 only --
+  # `netstat -ltn` in the container shows 127.0.0.1:2019 while 80 and 443
+  # are on :::. Busybox wget resolves localhost to ::1 first and gets
+  # "Connection refused", so with the hostname this check never once read a
+  # config: it failed on 13 December, and again on 17 December after the
+  # retry was added, which is how it was finally noticed.
+  config=$(docker compose exec -T caddy wget -qO- http://127.0.0.1:2019/config/ 2>/dev/null) || config=""
   case "$config" in
     ?*)
       printf '%s' "$config" | python3 check-caddy-auth.py
