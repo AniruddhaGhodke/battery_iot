@@ -40,8 +40,15 @@ def main() -> int:
     try:
         config = json.load(sys.stdin)
     except json.JSONDecodeError as e:
+        # Exit 2, not 1. Not being able to read the config is not evidence
+        # that the config is bad, and the caller says something very
+        # different for each. On 17 December this returned 1 on an empty
+        # read -- Caddy had just been recreated and its admin API was not
+        # listening yet -- and the deploy announced that the dashboard
+        # would refuse every login. It was serving fine. A check that
+        # cannot tell must say so rather than assume the worst.
         print(f"Could not read Caddy's running config: {e}", file=sys.stderr)
-        return 1
+        return 2
 
     found = 0
     for provider in providers(config):

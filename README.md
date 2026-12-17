@@ -274,6 +274,31 @@ if it is missing, rather than handing Caddy an empty hash mid-deploy and
 finding out whether it still starts. To disable the login without removing
 it, set the hash to bcrypt of a random string you throw away.
 
+### The Caddy auth check in deploy.sh
+
+`deploy/check-caddy-auth.sh` waits for Caddy's admin API, then
+`check-caddy-auth.py` reads the **running** config and verifies every
+`basic_auth` has usable accounts. It catches the 13 December lockout: when a
+password variable is empty at adapt time Caddy drops the `accounts` key
+entirely, and the config then parses, validates, starts, serves — and
+refuses every password, correct ones included. An unauthenticated request
+cannot detect this, because 401 is the right answer either way.
+
+Three exit codes, and the difference matters:
+
+| | meaning | deploy.sh |
+| --- | --- | --- |
+| 0 | auth verified | continues |
+| 1 | auth is broken | fails loudly, names the `.env` keys to check |
+| 2 | could not check | warns, says it is not evidence of a problem, continues |
+
+1 and 2 used to share an exit code and a message. On 17 December a deploy
+asked Caddy for its config immediately after force-recreating the container,
+got nothing because the admin API was not listening yet, and announced that
+the dashboard would refuse every login. It was serving normally. Hence the
+wait, and hence the separate codes — **a check that cannot tell must say so
+rather than assume the worst.** Don't collapse them back.
+
 ### Signing out
 
 The **Sign out** button in the dashboard header works for every login. What it

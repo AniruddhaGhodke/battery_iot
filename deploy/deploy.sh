@@ -112,8 +112,26 @@ ssh -i "$KEY" "$HOST" "cd $DIR && export TAG=$TAG && docker compose up -d --forc
 # what this catches and why a request to the site cannot catch it.
 # Bare filename: this script cd's into its own directory at the top, as
 # the Caddyfile and compose copies above do.
-scp -i "$KEY" check-caddy-auth.py "$HOST:$DIR/check-caddy-auth.py"
-ssh -i "$KEY" "$HOST" "cd $DIR && docker compose exec -T caddy wget -qO- http://localhost:2019/config/ | python3 check-caddy-auth.py" \
-  || { echo "Deployed, but the dashboard will refuse every login. Fix this now." >&2; exit 1; }
+scp -i "$KEY" check-caddy-auth.py check-caddy-auth.sh "$HOST:$DIR/"
+
+# The wrapper waits for Caddy's admin API before reading anything, and
+# separates "auth is broken" (1) from "could not check" (2). Those two
+# used to share an exit code and a message, so a deploy that simply asked
+# too early announced that every login would be refused.
+auth_status=0
+ssh -i "$KEY" "$HOST" "cd $DIR && sh check-caddy-auth.sh" || auth_status=$?
+
+if [ "$auth_status" -eq 1 ]; then
+  echo "Deployed, but Caddy is running an authenticator that can admit nobody:" >&2
+  echo "the dashboard will refuse every login, correct passwords included." >&2
+  echo "Check BASIC_AUTH_HASH and COMMISSION_AUTH_HASH in .env on the droplet," >&2
+  echo "then: docker compose up -d --force-recreate caddy" >&2
+  exit 1
+elif [ "$auth_status" -ne 0 ]; then
+  echo "Deployed. Could not verify Caddy's auth: its admin API did not answer." >&2
+  echo "This is not evidence that anything is wrong -- the deploy itself" >&2
+  echo "succeeded. To check by hand:" >&2
+  echo "  ssh -i $KEY $HOST 'cd $DIR && sh check-caddy-auth.sh'" >&2
+fi
 
 ssh -i "$KEY" "$HOST" "cd $DIR && docker image prune -f && docker compose ps"
