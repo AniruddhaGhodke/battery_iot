@@ -1257,12 +1257,12 @@ use it; `/?range=7d` opens a range directly.
 
 ## Payload
 
-The device's JSON, schema 3:
+The device's JSON, schema 4:
 
 ```json
 {
   "device_id": "EM_PACK_16S_03",
-  "schema": 3,
+  "schema": 4,
   "unix_timestamp": 1790501119,
   "system_status": "ONLINE",
   "telemetry": {
@@ -1339,6 +1339,35 @@ CALL refresh_continuous_aggregate('readings_1d', NULL, NULL);
 
 None of that belongs in a migration, and none of it is needed for the
 dashboard to be correct from the cutoff onwards.
+
+**State of charge: the BMS sends whole percent.** 87 means 87%. The gateway
+multiplied it by 0.1 anyway, so every pack reported a tenth of its real
+charge from the start of the project until 17 December 2026.
+
+It surfaced from two packs at once. `jalgav2` was holding 52.6 Ah of a
+60.0 Ah pack and reporting **8.7%**; `testing120` was resting at
+3.34–3.35 V per cell — full for LFP — with its remaining capacity equal to
+its rated capacity, and reporting **10%**. A full pack reading exactly 10%
+is a factor of ten, not calibration drift.
+
+**1.3.5** drops the scale and publishes **schema 4**. Anything on schema 3
+or below is multiplied by 10 on the way in (`correctedSoc` in
+`lib/telemetry.ts`). The corrected value is deliberately **not clamped to
+100** — a pack reporting 103% is saying something about its calibration, and
+hiding that behind a clamp is how this bug survived as long as it did.
+
+Only state of charge was wrong. `remaining_capacity_ah` and `pack_capacity`
+use the same `0.1` in firmware and are both correct — they are where the
+60.0 Ah figure above comes from. Don't "fix" them to match.
+
+As with the current sign, the stored history was not rewritten, for the same
+compressed-chunk reason; `db/migrations/012_soc_scale.sql` records the
+cutoff in `data_notes`. Multiply any older `soc` by 10 to read it.
+
+The lesson both of these share: `canService.h` carried
+`// verify against BMS display` on both scales for months and nobody did. If
+a scale in that file has a comment like that on it, it is unverified, and
+the pack's own LCD settles it in seconds.
 
 **Time.** Readings are filed under **arrival time** unless the firmware sends
 `time_ok: true` and the device clock is plausible. Then device time is used,

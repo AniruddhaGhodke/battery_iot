@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { orderingTime, parseReading, PayloadError, signedCurrent } from "../lib/telemetry.ts";
+import { correctedSoc, orderingTime, parseReading, PayloadError, signedCurrent } from "../lib/telemetry.ts";
 import { currentStage } from "../lib/format.ts";
 import { toRow, Writer } from "../ingest/writer.ts";
 
@@ -384,5 +384,55 @@ describe("current polarity", () => {
     );
     assert.equal(r.current, 10);
     assert.equal(r.power, 2000);
+  });
+});
+
+describe("state of charge scale", () => {
+  // The BMS sends whole percent. The gateway multiplied by 0.1 anyway, so
+  // every pack reported a tenth of its real charge. 1.3.5 drops the 0.1 and
+  // publishes schema 4; older payloads are scaled on the way in.
+  const soc = (v: number | null, schema: number) =>
+    parseReading(payload({ schema }, { soc_percent: v }), "P", "t", NOW).soc;
+
+  it("scales schema 3 and earlier by ten", () => {
+    assert.equal(soc(8.7, 3), 87);
+    assert.equal(soc(10, 2), 100);
+    assert.equal(soc(4.6, 1), 46);
+  });
+
+  it("trusts schema 4 and later", () => {
+    assert.equal(soc(87, 4), 87);
+    assert.equal(soc(100, 4), 100);
+    assert.equal(soc(87, 5), 87);
+  });
+
+  it("reproduces the two packs that exposed it", () => {
+    // jalgav2: 52.6 Ah of a 60.0 Ah pack, reported as 8.7 %.
+    assert.equal(soc(8.7, 2), 87);
+    // testing120: full at 3.34-3.35 V per cell, reported as 10 %.
+    assert.equal(soc(10, 2), 100);
+  });
+
+  it("does not clamp above 100, so a miscalibrated pack stays visible", () => {
+    assert.equal(soc(10.3, 2), 103);
+  });
+
+  it("keeps zero and null as they are", () => {
+    assert.equal(soc(0, 2), 0);
+    assert.equal(soc(null, 2), null);
+    assert.equal(correctedSoc(null, 2), null);
+  });
+
+  it("does not disturb the other capacity figures, which were always right", () => {
+    // remaining_capacity_ah and pack_capacity use the same 0.1 in firmware
+    // and are correct; only state of charge was wrong.
+    const r = parseReading(
+      payload({ schema: 2 }, { soc_percent: 8.7, remaining_capacity_ah: 52.6 }),
+      "P",
+      "t",
+      NOW,
+    );
+    assert.equal(r.soc, 87);
+    assert.equal(r.remainingAh, 52.6);
   });
 });

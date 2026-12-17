@@ -69,7 +69,10 @@ function reading(at: number, o: Opts = {}) {
   return parseReading(
     {
       device_id: o.pack ?? "P1",
-      schema: 2,
+      // Schema 4: current sign and state of charge both arrive correct, so
+      // the numbers below are the numbers the alert engine sees. The schema
+      // normalisations have their own tests in telemetry.test.ts.
+      schema: 4,
       replay: o.replay,
       bms_status: o.channelClosed === undefined ? undefined : { channel_closed: o.channelClosed },
       bms_setpoints_raw:

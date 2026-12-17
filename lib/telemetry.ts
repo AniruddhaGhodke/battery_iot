@@ -137,6 +137,37 @@ export function signedCurrent(amps: number | null, schema: number): number | nul
   return amps === 0 ? 0 : -amps;
 }
 
+/**
+ * The first schema that publishes state of charge at the right scale.
+ *
+ * The BMS sends state of charge in whole percent — 87 means 87%. The gateway
+ * multiplied it by 0.1 anyway, under a comment that said to verify the scale
+ * against the pack's own screen, which nobody did. Every pack has therefore
+ * reported a tenth of its real state of charge since the project started.
+ *
+ * Caught on 17 December 2026 by two packs at once: jalgav2 held 52.6 Ah of a
+ * 60.0 Ah pack and reported 8.7%, and testing120 sat at 3.34-3.35 V per cell,
+ * full, with its remaining capacity equal to its rated capacity, and reported
+ * 10%. A full pack reading exactly 10% is a factor of ten, not drift.
+ *
+ * Firmware 1.3.5 drops the 0.1 and publishes schema 4. Anything older is
+ * scaled here, so a board on an old image reads correctly without an update.
+ *
+ * Only state of charge was affected. remaining_capacity_ah and pack_capacity
+ * use the same 0.1 and are both right — they are what the 60.0 Ah figure
+ * above comes from.
+ */
+const FIRST_CORRECT_SOC_SCHEMA = 4;
+
+export function correctedSoc(soc: number | null, schema: number): number | null {
+  if (soc === null) return null;
+  if (schema >= FIRST_CORRECT_SOC_SCHEMA) return soc;
+  // Deliberately not clamped to 100. A pack reporting 103% is telling us
+  // something about its calibration, and hiding that behind a clamp is how
+  // the bug above survived this long.
+  return round(soc * 10, 1);
+}
+
 /** Text Postgres accepts in text and jsonb: no NUL, no lone surrogates. */
 function cleanText(s: string): string {
   return s.replaceAll("\0", "").toWellFormed();
@@ -317,7 +348,7 @@ export function parseReading(
     voltage,
     current,
     power: voltage !== null && current !== null ? round(voltage * current, 1) : null,
-    soc: measure(t.soc_percent),
+    soc: correctedSoc(measure(t.soc_percent), num(d.schema) ?? 1),
     remainingAh: remainingAh === null ? null : round(remainingAh, 2),
     // 0 almost always means "sensor not fitted", not 0 degC.
     hostTemp: hostTemp === 0 ? null : hostTemp,
