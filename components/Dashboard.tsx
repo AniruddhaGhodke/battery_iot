@@ -313,7 +313,7 @@ export default function Dashboard({ role = "admin" }: { role?: Role }) {
                 )}
               </span>
             </div>
-            <CellBars cells={r.cells} silent={r.silentCells} />
+            <CellBars cells={r.cells} silent={r.silentCells} setpoints={r.bmsSetpoints} />
           </section>
           )}
 
