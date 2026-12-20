@@ -6,7 +6,7 @@ import type { History, PackDetail, PackSummary, Point } from "@/lib/data";
 import type { Status } from "@/lib/ingest-status";
 import type { Role } from "@/lib/auth";
 import { SignOut } from "@/components/SignOut";
-import { ago, channelView, currentStage, fmt, skew } from "@/lib/format";
+import { ago, currentStage, fmt, relayView, skew } from "@/lib/format";
 import { StatCard } from "./StatCard";
 import { Sparkline } from "./Sparkline";
 import { CellBars } from "./CellBars";
@@ -285,8 +285,8 @@ export default function Dashboard({ role = "admin" }: { role?: Role }) {
                 different depending on whether the relays are open, and
                 side by side the two tiles answer that at a glance. */}
             {(() => {
-              const ch = channelView(r.channelClosed);
-              return <StatCard label="Channel" value={ch.value} sub={ch.sub} tone={ch.tone} />;
+              const rl = relayView(r.bmsSetpoints?.mos_status, r.channelClosed);
+              return <StatCard label="Relays" value={rl.value} sub={rl.sub} tone={rl.tone} />;
             })()}
             <StatCard label="Power" value={fmt(r.power, 0, "W")} sub="V × I" />
             <StatCard label="State of charge" value={fmt(r.soc, 1, "%")} sub={r.remainingAh === null ? undefined : `${fmt(r.remainingAh, 1, "Ah")} remaining`} />

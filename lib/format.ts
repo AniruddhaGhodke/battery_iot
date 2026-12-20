@@ -68,3 +68,68 @@ export function channelView(closed: boolean | null | undefined): ChannelView {
     ? { value: "Closed", sub: "relays on · current can flow", tone: "normal" }
     : { value: "Open", sub: "relays off · no current can flow", tone: "warn" };
 }
+
+/**
+ * The two relays separately, from `mos_status`.
+ *
+ * The BMS operates a charge MOSFET and a discharge MOSFET independently —
+ * a charge-side trip leaves discharge enabled, and vice versa — but the
+ * single channel-closed bit collapses both into one word, so the dashboard
+ * could not tell you which half had opened.
+ *
+ * `mos_status` arrives with every telemetry message (it is parsed from the
+ * same payload, and ingest treats it as live state, not configuration), so
+ * it is safe to show on a live tile.
+ *
+ * THE BIT MAPPING IS INFERRED, NOT DOCUMENTED. What is certain, from all
+ * five packs on 20 December 2026, is that 3 means the channel is closed and
+ * 0 means it is open — five for five, no exceptions. What is inferred is
+ * which single bit is which: testing120 read 1 on 13 December with its
+ * channel open, half an hour into a charge, with its top cell climbing
+ * towards the over-charge threshold. A charge-side trip leaves the
+ * discharge path enabled, which gives exactly one bit — bit 0. That agrees
+ * with the protocol document's "0x01 DischargeMOS"; the document's
+ * "0x10 chargeMOS" cannot be right, because both-on would then read 17 and
+ * no pack has ever reported 17 or 16. It is near-certainly a typo for 0x02.
+ *
+ * So: 3 and 0 are reliable. 1 and 2 rest on one observation. If a pack ever
+ * trips the charge side and this reads "charge off", that confirms it; if
+ * it reads "discharge off" while the pack is plainly still able to
+ * discharge, swap the two masks here and fix this comment.
+ */
+export const MOS_DISCHARGE = 0x01;
+export const MOS_CHARGE = 0x02;
+
+export type RelayView = {
+  value: string;
+  sub: string;
+  tone: "normal" | "warn";
+  /** Null where the pack reports no usable mos_status. */
+  charge: boolean | null;
+  discharge: boolean | null;
+};
+
+export function relayView(
+  mosStatus: number | null | undefined,
+  channelClosed: boolean | null | undefined,
+): RelayView {
+  const usable = typeof mosStatus === "number" && Number.isInteger(mosStatus) && mosStatus >= 0;
+  if (!usable) {
+    // Fall back to the channel bit, which is coarser but still true: it
+    // just cannot say which relay. Better than showing nothing.
+    const ch = channelView(channelClosed);
+    return { ...ch, charge: null, discharge: null };
+  }
+  const charge = (mosStatus & MOS_CHARGE) !== 0;
+  const discharge = (mosStatus & MOS_DISCHARGE) !== 0;
+  const sub = `charge ${charge ? "on" : "off"} · discharge ${discharge ? "on" : "off"}`;
+  if (charge && discharge) return { value: "Both on", sub, tone: "normal", charge, discharge };
+  if (!charge && !discharge) return { value: "Both off", sub, tone: "warn", charge, discharge };
+  return {
+    value: charge ? "Charge only" : "Discharge only",
+    sub,
+    tone: "warn",
+    charge,
+    discharge,
+  };
+}

@@ -1024,15 +1024,31 @@ acknowledgement, as the gateway's own settings do.
 
 ### Channel control
 
-**Where the state is shown.** The dashboard's **Channel** tile reads Closed
-(relays on, current can flow) or Open (relays off, no current can flow), from
-`channelClosed` in the telemetry. It sits next to Current deliberately: 0.0 A
-means something quite different depending on whether the relays are open, and
+**Where the state is shown.** The dashboard's **Relays** tile reports the
+charge and discharge MOSFETs separately — "Both on", "Charge only",
+"Discharge only" or "Both off" — from `mos_status`, with the per-relay detail
+on the second line. It sits next to Current deliberately: 0.0 A means
+something quite different depending on whether the relays are open, and
 before this tile existed an isolated pack and an idle one looked identical.
-Open is styled as a warning, not a fault — a bench pack is legitimately open,
-and a BMS opens the channel on purpose when protecting itself. A pack that has
-not reported the field shows "—" rather than "Open"; see `channelView` in
-`lib/format.ts`.
+Anything but both-on is styled as a warning, not a fault — a bench pack is
+legitimately open, and a BMS opens a side on purpose when protecting itself.
+
+`mos_status` is parsed from the telemetry payload alongside the readings, so
+it is live, not a periodic configuration read. A pack that reports no usable
+value falls back to the coarser `channelClosed` bit, and one that reports
+neither shows "—" rather than "Open" — the dashboard should not assert a
+state it was never told. See `relayView` in `lib/format.ts`.
+
+**The bit mapping is inferred, and the inferred half is worth re-checking.**
+That 3 means closed and 0 means open is certain: all five packs agreed on
+20 December 2026 with no exceptions. Which *single* bit is which rests on one
+observation — `testing120` read 1 on 13 December with its channel open, half
+an hour into a charge with its top cell nearing the over-charge threshold,
+and a charge-side trip leaves discharge enabled. That makes bit 0 discharge,
+agreeing with the protocol document's "0x01 DischargeMOS". The document's
+"0x10 chargeMOS" cannot be right — both-on would then read 17, and no pack
+has ever reported 17 or 16. Treat it as a typo for 0x02. The next real
+charge-side trip confirms or refutes this in one reading.
 
 Opening and closing the pack's channel is a control action, not a setting, and
 is handled separately (`lib/pack-control.ts`, the Channel control section on
