@@ -1024,6 +1024,16 @@ acknowledgement, as the gateway's own settings do.
 
 ### Channel control
 
+**Where the state is shown.** The dashboard's **Channel** tile reads Closed
+(relays on, current can flow) or Open (relays off, no current can flow), from
+`channelClosed` in the telemetry. It sits next to Current deliberately: 0.0 A
+means something quite different depending on whether the relays are open, and
+before this tile existed an isolated pack and an idle one looked identical.
+Open is styled as a warning, not a fault — a bench pack is legitimately open,
+and a BMS opens the channel on purpose when protecting itself. A pack that has
+not reported the field shows "—" rather than "Open"; see `channelView` in
+`lib/format.ts`.
+
 Opening and closing the pack's channel is a control action, not a setting, and
 is handled separately (`lib/pack-control.ts`, the Channel control section on
 /settings), with its own topic, its own ACL entry, an expiry, an interlock and

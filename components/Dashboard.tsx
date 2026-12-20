@@ -6,7 +6,7 @@ import type { History, PackDetail, PackSummary, Point } from "@/lib/data";
 import type { Status } from "@/lib/ingest-status";
 import type { Role } from "@/lib/auth";
 import { SignOut } from "@/components/SignOut";
-import { ago, currentStage, fmt, skew } from "@/lib/format";
+import { ago, channelView, currentStage, fmt, skew } from "@/lib/format";
 import { StatCard } from "./StatCard";
 import { Sparkline } from "./Sparkline";
 import { CellBars } from "./CellBars";
@@ -265,10 +265,10 @@ export default function Dashboard({ role = "admin" }: { role?: Role }) {
           )}
 
           {/* Key figures */}
-          {/* Five tiles rather than six without the spread, so the row
+          {/* Six tiles rather than seven without the spread, so the row
               still divides evenly instead of leaving a gap. */}
           <section
-            className={`grid grid-cols-2 gap-3 md:grid-cols-3 ${customer ? "lg:grid-cols-5" : "lg:grid-cols-6"}`}
+            className={`grid grid-cols-2 gap-3 md:grid-cols-3 ${customer ? "lg:grid-cols-6" : "lg:grid-cols-7"}`}
           >
             <StatCard label="Pack voltage" value={fmt(r.voltage, 1, "V")} sub={r.seriesCount ? `${r.seriesCount} cells in series` : undefined} />
             <StatCard
@@ -281,6 +281,13 @@ export default function Dashboard({ role = "admin" }: { role?: Role }) {
                 active: currentStage(r.current),
               }}
             />
+            {/* Deliberately next to Current: 0.0 A means something quite
+                different depending on whether the relays are open, and
+                side by side the two tiles answer that at a glance. */}
+            {(() => {
+              const ch = channelView(r.channelClosed);
+              return <StatCard label="Channel" value={ch.value} sub={ch.sub} tone={ch.tone} />;
+            })()}
             <StatCard label="Power" value={fmt(r.power, 0, "W")} sub="V × I" />
             <StatCard label="State of charge" value={fmt(r.soc, 1, "%")} sub={r.remainingAh === null ? undefined : `${fmt(r.remainingAh, 1, "Ah")} remaining`} />
             {!customer && (
