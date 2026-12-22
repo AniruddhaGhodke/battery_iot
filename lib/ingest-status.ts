@@ -1,5 +1,8 @@
 /** Shape of ingest's GET /status, read by the web app's /api/status. */
 
+/** Why a device publishing valid readings is being refused. */
+export type RejectReason = "disabled" | "unregistered" | "registerFailed";
+
 export type IngestStatus = {
   startedAt: number;
   uptimeS: number;
@@ -39,8 +42,23 @@ export type IngestStatus = {
   packs: {
     enabled: number;
     autoRegister: boolean;
-    /** device_ids seen on the topic but not accepted. */
-    unknown: { deviceId: string; count: number; lastSeen: number }[];
+    /**
+     * device_ids seen on the topic but not accepted.
+     *
+     * A device here is publishing valid readings that are being thrown
+     * away, which is invisible from every other view: it has no pack row
+     * to show, so the dashboard's pack list, the alerts and the offline
+     * banners all stay silent. `reason` says which fix it needs —
+     * "disabled" is one UPDATE, "unregistered" needs a row or the
+     * auto-register env var, "registerFailed" is a database fault.
+     */
+    unknown: {
+      deviceId: string;
+      count: number;
+      firstSeen: number;
+      lastSeen: number;
+      reason: RejectReason;
+    }[];
     /**
      * What each gateway last said about itself, from the status topic.
      *

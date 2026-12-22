@@ -1,3 +1,5 @@
+import type { RejectReason } from "./ingest-status";
+
 export function fmt(v: number | null | undefined, dp = 1, unit = ""): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "—";
   return `${v.toFixed(dp)}${unit ? ` ${unit}` : ""}`;
@@ -132,4 +134,41 @@ export function relayView(
     charge,
     discharge,
   };
+}
+
+/**
+ * How to describe a device whose readings ingest is throwing away.
+ *
+ * Written as an instruction rather than a status, because every one of
+ * these is actionable and the point of showing it at all is that nobody
+ * went looking. On 22 Dec 2026 a board published for ninety minutes with
+ * its pack row disabled; the count sat in /api/status the whole time while
+ * the search went to Wi-Fi, SSID capitalisation and firmware.
+ */
+export function rejectedFix(reason: RejectReason): string {
+  switch (reason) {
+    case "disabled":
+      return "its pack is switched off in the database — enable it to start recording";
+    case "unregistered":
+      return "it has no pack record, and automatic registration is off";
+    case "registerFailed":
+      return "the server could not create its pack record — check the ingest log";
+  }
+}
+
+/**
+ * One line for the rejected-devices banner.
+ *
+ * The duration matters more than the count: "for 2 h" says this is a
+ * standing fault rather than a board that came up seconds ago and is
+ * still being registered.
+ */
+export function rejectedLine(
+  d: { deviceId: string; count: number; firstSeen: number; reason: RejectReason },
+  now: number,
+): string {
+  const mins = Math.max(0, Math.round((now - d.firstSeen) / 60000));
+  const since = mins < 1 ? "just now" : mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
+  const readings = `${d.count} reading${d.count === 1 ? "" : "s"}`;
+  return `${d.deviceId} — ${readings} discarded over ${since}; ${rejectedFix(d.reason)}`;
 }

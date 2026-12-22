@@ -327,8 +327,16 @@ function handleMessage(topic: string, payload: Buffer) {
   if (!reading) return;
   if (id === undefined) {
     // New device, auto-register on: registered only now its payload is valid.
-    void packs.register(deviceId).then((pid) => store(pid, reading));
+    void packs.register(deviceId).then((pid) => {
+      // A failed insert is as silent as a disabled row, and looks identical
+      // in the counters, so record it as its own reason rather than letting
+      // it vanish into notAllowed.
+      if (pid === null) packs.reject(deviceId, "registerFailed");
+      else packs.clearRejected(deviceId);
+      store(pid, reading);
+    });
   } else {
+    packs.clearRejected(deviceId);
     store(id, reading);
   }
 }

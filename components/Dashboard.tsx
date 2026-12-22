@@ -6,7 +6,7 @@ import type { History, PackDetail, PackSummary, Point } from "@/lib/data";
 import type { Status } from "@/lib/ingest-status";
 import type { Role } from "@/lib/auth";
 import { SignOut } from "@/components/SignOut";
-import { ago, currentStage, fmt, relayView, skew } from "@/lib/format";
+import { ago, currentStage, fmt, rejectedLine, relayView, skew } from "@/lib/format";
 import { StatCard } from "./StatCard";
 import { Sparkline } from "./Sparkline";
 import { CellBars } from "./CellBars";
@@ -237,6 +237,30 @@ export default function Dashboard({ role = "admin" }: { role?: Role }) {
             </button>
           ))}
         </nav>
+      )}
+
+      {/*
+        Devices that are publishing but being discarded. Deliberately above
+        the pack list and outside the "is a pack selected" branch: a refused
+        device has no pack row, so it appears in no list, raises no alert and
+        triggers no offline banner. If it is not shown here it is shown
+        nowhere, and the one time that happened it cost most of a day.
+      */}
+      {!customer && (status?.ingest?.packs.unknown.length ?? 0) > 0 && (
+        <div className="mt-4">
+          <Banner tone="warn">
+            <div className="font-medium">
+              {status!.ingest!.packs.unknown.length === 1
+                ? "A device is sending readings that are not being recorded"
+                : `${status!.ingest!.packs.unknown.length} devices are sending readings that are not being recorded`}
+            </div>
+            <ul className="mt-1 space-y-0.5">
+              {status!.ingest!.packs.unknown.map((u) => (
+                <li key={u.deviceId}>{rejectedLine(u, now)}</li>
+              ))}
+            </ul>
+          </Banner>
+        </div>
       )}
 
       {!r ? (

@@ -20,6 +20,25 @@ type Entry = {
 const REFRESH_MS = 30_000;
 const UNKNOWN_MAX = 50;
 
+/**
+ * Why a device publishing valid readings is being thrown away.
+ *
+ * - disabled:     a packs row exists with enabled=false. Someone turned it
+ *                 off, or it was never turned on. One UPDATE fixes it.
+ * - unregistered: no row, and AUTO_REGISTER_DEVICES is off, so nothing will
+ *                 ever create one. Needs an INSERT or the env var.
+ * - registerFailed: auto-register is on and the INSERT keeps failing. A
+ *                 database problem, not a configuration one.
+ */
+export type RejectReason = "disabled" | "unregistered" | "registerFailed";
+
+export type RejectedDevice = {
+  count: number;
+  firstSeen: number;
+  lastSeen: number;
+  reason: RejectReason;
+};
+
 export class PackRegistry {
   private byDevice = new Map<string, Entry>();
   /** The same entries by hardware UID, which survives a device_id change. */
@@ -30,8 +49,19 @@ export class PackRegistry {
   /** Last setpoints written per pack, so an unchanged set is not rewritten. */
   private lastSetpoints = new Map<number, ReportedSetpoints>();
   private timer: NodeJS.Timeout | null = null;
-  /** Rejected device_ids, for /status. Capped so a flood can't grow it. */
-  readonly unknown = new Map<string, { count: number; lastSeen: number }>();
+  /**
+   * Rejected device_ids, for /status and the dashboard. Capped so a flood
+   * can't grow it.
+   *
+   * The reason matters as much as the count, because the three cases need
+   * different fixes and look identical from the outside. On 22 Dec 2026 a
+   * board published every five seconds for ninety minutes while its packs
+   * row sat at enabled=false; the counter was visible in /status the whole
+   * time and nobody was looking at /status, so the hunt went to Wi-Fi,
+   * SSIDs and firmware instead. firstSeen is here so the dashboard can say
+   * how long it has been happening rather than only how often.
+   */
+  readonly unknown = new Map<string, RejectedDevice>();
   private sql: Sql;
   private autoRegister: boolean;
 
@@ -88,7 +118,7 @@ export class PackRegistry {
   lookupByIdentity(deviceId: string, uid: string | null): number | null | undefined {
     if (uid) {
       const byUid = this.byUid.get(uid);
-      if (byUid) return byUid.enabled ? byUid.id : this.reject(deviceId);
+      if (byUid) return byUid.enabled ? byUid.id : this.reject(deviceId, "disabled");
     }
     return this.lookup(deviceId);
   }
@@ -208,8 +238,8 @@ export class PackRegistry {
    */
   lookup(deviceId: string): number | null | undefined {
     const e = this.byDevice.get(deviceId);
-    if (e) return e.enabled ? e.id : this.reject(deviceId);
-    if (!this.autoRegister) return this.reject(deviceId);
+    if (e) return e.enabled ? e.id : this.reject(deviceId, "disabled");
+    if (!this.autoRegister) return this.reject(deviceId, "unregistered");
     return undefined;
   }
 
@@ -218,15 +248,30 @@ export class PackRegistry {
     return this.insert(deviceId).then((r) => (r?.enabled ? r.id : null));
   }
 
-  private reject(deviceId: string): null {
+  /**
+   * Records a refusal and returns null, which is what the caller reports.
+   *
+   * The reason is overwritten each time rather than kept from the first
+   * sighting: a row that gets enabled and then disabled again, or a device
+   * that moves from unregistered to registerFailed, should read as whatever
+   * is true now.
+   */
+  reject(deviceId: string, reason: RejectReason): null {
+    const now = Date.now();
     const u = this.unknown.get(deviceId);
     if (u) {
       u.count++;
-      u.lastSeen = Date.now();
+      u.lastSeen = now;
+      u.reason = reason;
     } else if (this.unknown.size < UNKNOWN_MAX) {
-      this.unknown.set(deviceId, { count: 1, lastSeen: Date.now() });
+      this.unknown.set(deviceId, { count: 1, firstSeen: now, lastSeen: now, reason });
     }
     return null;
+  }
+
+  /** A device started being accepted: stop reporting it as refused. */
+  clearRejected(deviceId: string) {
+    if (this.unknown.size) this.unknown.delete(deviceId);
   }
 
   private insert(deviceId: string): Promise<Entry | null> {

@@ -1482,3 +1482,34 @@ docker/                   Dockerfiles for web and ingest
 docker-compose.yml        db + ingest + web, memory caps match the 1 GB droplet
 tests/                    node:test unit tests
 ```
+
+### Devices whose readings are being discarded
+
+A board can publish perfectly valid telemetry and have every message thrown
+away, and until this check existed that state was invisible. A refused
+device has no pack row, so it appears in no pack list, raises no alert and
+triggers no offline banner — the only trace was a counter in
+`/api/status`, which nobody reads when a board "isn't connecting".
+
+On 22 December 2026 `BMS_CC67AAD5D8C4` published every five seconds for
+ninety minutes while its `packs` row sat at `enabled = false`. The search
+went to Wi-Fi, SSID capitalisation, NVS and firmware before anyone looked
+at the counter that had been counting the whole time.
+
+The dashboard now shows a banner for any device in
+`status.ingest.packs.unknown`, above the pack list and outside the
+pack-selected branch, so it is visible even when there are no packs at
+all — which is the first-install case where it matters most. Each line
+names the device, how many readings have been discarded, how long it has
+been happening, and which of three fixes it needs:
+
+| `reason` | What it means | Fix |
+| --- | --- | --- |
+| `disabled` | a `packs` row exists with `enabled = false` | `update packs set enabled = true where id = …` |
+| `unregistered` | no row, and `AUTO_REGISTER_DEVICES` is off | insert the row, or set the env var |
+| `registerFailed` | auto-register is on and the insert keeps failing | a database fault — read the ingest log |
+
+The reason is refreshed on every refusal rather than kept from the first
+sighting, so a row that is enabled and then disabled again reads as what is
+true now. `firstSeen` is kept, because the duration is what distinguishes a
+standing fault from a board that came up two seconds ago.
