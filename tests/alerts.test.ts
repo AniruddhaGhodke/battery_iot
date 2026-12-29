@@ -937,9 +937,17 @@ describe("a gateway that is fine while its BMS is not", () => {
     );
   });
 
-  it("changes its mind when the gateway goes too", () => {
-    // The BMS is switched off, then the board loses power as well. The
-    // story changes, and so should the alert.
+  it("does not change its mind when the gateway goes too", () => {
+    // The BMS is switched off, then the board loses power as well.
+    //
+    // This used to clear bms:silent and raise offline. That reads as "the
+    // problem went away, and here is a new one", when in truth one pack has
+    // been silent throughout and has only got worse. The clear is the
+    // damaging half: a green tick for a situation that did not improve.
+    //
+    // The state now latches until a reading arrives. The wording still
+    // follows the gateway, so the detail says it has gone - but silently,
+    // without a second round of messages.
     const e = new AlertEngine(AlertEngineOpts(), T0);
     e.observe(reading(T0), T0);
     const first = quiet(e, T0 + S, T0 + 20 * MIN, true);
@@ -949,12 +957,50 @@ describe("a gateway that is fine while its BMS is not", () => {
 
     // No more heartbeats. Past gatewayFreshMs it is simply gone.
     const then = quiet(e, T0 + 20 * MIN, T0 + 40 * MIN, false);
-    // Both happen; which lands first within a tick is not something the
-    // engine promises, and nothing downstream depends on it.
+    assert.deepEqual(then, [], "a worsening silence is not two more messages");
     assert.deepEqual(
-      then.map((x) => `${x.kind}:${x.condition}`).sort(),
-      ["cleared:bms:silent", "raised:offline"],
+      e.active().map((x) => x.condition),
+      ["bms:silent"],
+      "still exactly one alert for one silent pack",
     );
+  });
+
+  it("does not announce 'back online' when only the gateway returns", () => {
+    // 29 December, Beed. The pack stopped sending at 21:29. At 21:40 the
+    // gateway's heartbeat came back for about a minute while no telemetry
+    // did, and the phone said "Pack back online - data resumed after 11 min
+    // offline". The dashboard went on showing it offline, correctly, and
+    // the pack sent nothing for another twenty minutes.
+    const e = new AlertEngine(AlertEngineOpts(), T0);
+    e.observe(reading(T0), T0);
+
+    const raised = quiet(e, T0 + S, T0 + 20 * MIN, false);
+    assert.deepEqual(raised.filter((x) => x.kind === "raised").map((x) => x.condition), [
+      "offline",
+    ]);
+
+    // The gateway comes back. No reading does.
+    const during = quiet(e, T0 + 20 * MIN, T0 + 30 * MIN, true);
+    assert.deepEqual(during, [], "a gateway heartbeat is not data");
+    assert.deepEqual(
+      e.active().map((x) => x.condition),
+      ["offline"],
+      "the pack is still offline, because it is still sending nothing",
+    );
+  });
+
+  it("clears only on a reading, and then says so truthfully", () => {
+    const e = new AlertEngine(AlertEngineOpts(), T0);
+    e.observe(reading(T0), T0);
+    quiet(e, T0 + S, T0 + 20 * MIN, false);
+    assert.deepEqual(e.active().map((x) => x.condition), ["offline"]);
+
+    const back = T0 + 25 * MIN;
+    const ev = [...e.observe(reading(back), back), ...e.tick(back, ["P1"], OK)];
+    const cleared = ev.filter((x) => x.kind === "cleared");
+    assert.deepEqual(cleared.map((x) => x.condition), ["offline"]);
+    assert.match(cleared[0].detail, /Data resumed/);
+    assert.deepEqual(e.active(), [], "nothing left raised once it is actually reporting");
   });
 
   it("takes the last will as the gateway being gone, not as a heartbeat", () => {

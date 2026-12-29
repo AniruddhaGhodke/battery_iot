@@ -1513,3 +1513,35 @@ The reason is refreshed on every refusal rather than kept from the first
 sighting, so a row that is enabled and then disabled again reads as what is
 true now. `firstSeen` is kept, because the duration is what distinguishes a
 standing fault from a board that came up two seconds ago.
+
+### Why "Pack back online" used to arrive while the dashboard said offline
+
+The offline and bms:silent alerts are mutually exclusive — one silent pack,
+one message. Which one you get depends on whether the gateway is still
+checking in. That choice used to be re-made on every tick, so a gateway
+that flapped rewrote the situation each minute:
+
+```
+21:39  gateway quiet, no readings        offline raised
+21:40  gateway heartbeat returns         offline CLEARED - "Data resumed"
+21:40  gateway up, readings still stale  bms:silent raised
+21:41  gateway heartbeat goes stale      offline raised again
+21:42                                    bms:silent cleared
+```
+
+Four messages for one event, and no telemetry arrived during any of it.
+The pack had sent nothing since 21:29 and sent nothing for another twenty
+minutes. The dashboard, which keys off actual readings, said offline the
+whole time and was right.
+
+The choice is now made once, when the alert is first raised, and latched
+until a reading arrives. Only `observe()` moves `lastSeen`, so only a
+reading can end either alert, and "resumed" means resumed. The wording
+still follows the gateway — if it disappears mid-episode the detail says
+so — but without a second round of messages.
+
+Clear messages also used to quote the last stored reading as "Now:",
+whatever its age. On 29 December one reported "Now: 189.4 V, 0.0 A, SOC
+100%, cells 3.318-3.327 V" about a pack that had been silent for thirteen
+minutes. Figures older than `bmsSilentMs` are now replaced with the time
+of the last reading.

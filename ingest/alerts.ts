@@ -736,22 +736,55 @@ export class AlertEngine {
       // and a reading of the firmware source.
       const gw = this.gatewaySeen.get(pack);
       const gatewayUp = gw !== undefined && now - gw.at <= this.opts.gatewayFreshMs;
-      const bmsSilent =
-        gatewayUp && now - (seen ?? this.startedAt) >= this.opts.bmsSilentMs && !restarting;
 
       // Mutually exclusive: one situation, one alert. Raising both would
       // send two messages about one pack and leave the reader deciding
       // which to believe.
-      const offline = silent && !gatewayUp && (!restarting || alreadyRaised);
+      //
+      // Which of the two it is depends on the gateway, and the gateway can
+      // come and go while the pack stays silent. So the choice is made once,
+      // when the alert is first raised, and then LATCHED until a reading
+      // actually arrives. Letting it switch mid-episode meant a flapping
+      // gateway rewrote the situation every minute:
+      //
+      //   21:39  gateway quiet, no readings        offline raised
+      //   21:40  gateway heartbeat returns         offline CLEARED - "Data resumed"
+      //   21:40  gateway up, readings still stale  bms:silent raised
+      //   21:41  gateway heartbeat goes stale      offline raised again
+      //   21:42                                    bms:silent cleared
+      //
+      // Four messages, one event, and no telemetry arrived at any point in
+      // it. The pack had sent nothing since 21:29 and was still sending
+      // nothing at 21:50, while the phone said it was back.
+      //
+      // The invariant that prevents this: while no reading is arriving, the
+      // state does not change. Only observe() moves lastSeen, so only a
+      // reading can end either alert, and "resumed" means resumed.
+      const fresh = silentFor < this.opts.bmsSilentMs;
+      const silentAlreadyRaised = this.states.get(keyOf(pack, "bms:silent"))?.truth === true;
+
+      let offline = false;
+      let bmsSilent = false;
+      if (!fresh) {
+        if (alreadyRaised) offline = true;
+        else if (silentAlreadyRaised) bmsSilent = true;
+        else if (gatewayUp && !restarting) bmsSilent = silentFor >= this.opts.bmsSilentMs;
+        else offline = silent && !gatewayUp && (!restarting || alreadyRaised);
+      }
 
       this.setTruth(pack, "offline", offline, seen === undefined ? `No data since ingest started at ${clock(last)}.` : `No data since ${clock(last)}.`, now);
       this.setTruth(
         pack,
         "bms:silent",
         bmsSilent,
-        `The gateway is online${gw?.link ? ` on ${gw.link}` : ""}${
-          gw?.canInit === false ? ", but its CAN controller did not start" : ""
-        }, and has had nothing from the BMS since ${clock(last)}. Check whether the BMS is switched on.`,
+        // The condition latches, so by the time this is read the gateway may
+        // have gone too. Say which is true now rather than repeating what was
+        // true when it was raised.
+        gatewayUp
+          ? `The gateway is online${gw?.link ? ` on ${gw.link}` : ""}${
+              gw?.canInit === false ? ", but its CAN controller did not start" : ""
+            }, and has had nothing from the BMS since ${clock(last)}. Check whether the BMS is switched on.`
+          : `Nothing from the BMS since ${clock(last)}, and the gateway has stopped checking in as well.`,
         now,
       );
     }
@@ -906,9 +939,27 @@ export class AlertEngine {
       // Until it went false, not until the clear delay ran out.
       const lasted = `Lasted ${duration(s.changedAt - s.since)}.`;
       const r = s.pack ? this.lastReading.get(s.pack) : undefined;
+      // "Now:" has to mean now. The figures quoted here come from the last
+      // stored reading, which on a pack that has gone quiet is whatever it
+      // last managed to send. On 29 Dec a clear said "Now: 189.4 V, 0.0 A,
+      // SOC 100%, cells 3.318-3.327 V" about a pack that had sent nothing
+      // for thirteen minutes - comforting numbers from before the problem.
+      // On a pack with a real fault that is actively misleading.
+      const seenAt = s.pack ? this.lastSeen.get(s.pack) : undefined;
+      const age = seenAt === undefined ? Infinity : now - seenAt;
+      const figures = r && s.pack && age <= this.opts.bmsSilentMs
+        ? ` Now: ${readingSummary(r)}`
+        : seenAt !== undefined
+          ? ` No reading since ${clock(seenAt)}.`
+          : "";
       detail = s.condition === "offline"
-        ? `Data resumed after ${duration(now - s.since)} offline.`
-        : r && s.pack ? `${lasted} Now: ${readingSummary(r)}` : lasted;
+        // Only a reading clears this (see the latch above), so "resumed" is
+        // true whenever this runs. Guarded anyway: the day that stops being
+        // true, this should go quiet rather than start lying again.
+        ? age <= this.opts.bmsSilentMs
+          ? `Data resumed after ${duration(now - s.since)} offline.`
+          : `No longer reported offline, but no reading has arrived.${figures}`
+        : `${lasted}${figures}`;
     } else if (s.condition === "offline") {
       detail = `${s.detail} Silent for ${duration(now - (this.lastSeen.get(s.pack ?? "") ?? this.startedAt))}.`;
     }
