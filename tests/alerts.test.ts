@@ -989,6 +989,46 @@ describe("a gateway that is fine while its BMS is not", () => {
     );
   });
 
+  it("survives an ingest restart without telling you every pack came back", () => {
+    // 30 December: ingest was restarting roughly every 49 minutes. Each
+    // restart cleared the offline alert for all eight packs and re-raised
+    // it ten minutes later - sixteen messages an hour about packs whose
+    // state had not changed, while the fleet was in fact entirely dark.
+    //
+    // lastSeen does not survive a restart, so silentFor is measured from
+    // startedAt and reads about zero for every pack at once. A restored
+    // alert must not be cleared by that.
+    const boot = T0 + 6 * 60 * MIN;
+    const e = new AlertEngine(AlertEngineOpts(), boot, [
+      { key: "P1|offline", since: T0, notified: true },
+    ]);
+
+    const ev = quiet(e, boot + S, boot + 30 * MIN, false);
+    assert.deepEqual(
+      ev.filter((x) => x.kind === "cleared"),
+      [],
+      "a restart is not a pack coming back",
+    );
+    assert.deepEqual(
+      e.active().map((x) => x.condition),
+      ["offline"],
+      "the pack was offline before the restart and still is",
+    );
+  });
+
+  it("still waits out the grace period at a cold start", () => {
+    // No restored alerts and no readings: a pack that has simply not
+    // reported yet must not be announced offline the moment we boot.
+    const boot = T0 + 6 * 60 * MIN;
+    const e = new AlertEngine(AlertEngineOpts(), boot, []);
+    const early = quiet(e, boot + S, boot + 5 * MIN, false);
+    assert.deepEqual(early, [], "nothing within the grace period");
+    const later = quiet(e, boot + 5 * MIN, boot + 30 * MIN, false);
+    assert.deepEqual(later.filter((x) => x.kind === "raised").map((x) => x.condition), [
+      "offline",
+    ]);
+  });
+
   it("clears only on a reading, and then says so truthfully", () => {
     const e = new AlertEngine(AlertEngineOpts(), T0);
     e.observe(reading(T0), T0);

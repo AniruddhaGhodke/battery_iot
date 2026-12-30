@@ -1545,3 +1545,32 @@ whatever its age. On 29 December one reported "Now: 189.4 V, 0.0 A, SOC
 100%, cells 3.318-3.327 V" about a pack that had been silent for thirteen
 minutes. Figures older than `bmsSilentMs` are now replaced with the time
 of the last reading.
+
+### A restart is not a pack coming back
+
+`lastSeen` lives in memory and does not survive an ingest restart, so after
+a boot `silentFor` is measured from `startedAt` and reads about zero for
+every pack at once. Anything that treats that as "recently seen" will clear
+the whole fleet's alerts on every restart.
+
+That is what happened on 30 December. Ingest was restarting roughly every
+49 minutes, and each restart produced:
+
+```
+13:57  ingest restarts    8 packs "back online"
+14:07                     8 packs "offline"
+```
+
+Sixteen messages an hour about packs whose state never changed — while the
+fleet was in fact entirely dark and sending nothing at all.
+
+Two guards keep this out, and both are needed:
+
+- `silent` includes `this.restored.has(key)`, so an alert restored from the
+  database stays raised until the pack actually sends something.
+- `fresh` requires `seen !== undefined`, not just a small `silentFor`.
+  Nothing heard since boot is the opposite of fresh.
+
+The `offlineMs` threshold still gives a quiet grace period at a genuine
+cold start, so a pack that simply has not reported yet is not announced
+offline the moment the server comes up.

@@ -760,7 +760,21 @@ export class AlertEngine {
       // The invariant that prevents this: while no reading is arriving, the
       // state does not change. Only observe() moves lastSeen, so only a
       // reading can end either alert, and "resumed" means resumed.
-      const fresh = silentFor < this.opts.bmsSilentMs;
+      // "Fresh" means a reading has actually arrived, not that silentFor
+      // looks small. lastSeen is empty after a restart, so silentFor is
+      // measured from startedAt and reads about zero for every pack in the
+      // fleet at once. Taking that as freshness cleared every restored
+      // alert on every boot and re-raised it offlineMs later:
+      //
+      //   13:57  ingest restarts   8 packs "back online"
+      //   14:07                    8 packs "offline"
+      //
+      // on a 49-minute restart cycle, which is sixteen messages an hour
+      // about packs whose state never changed. seen === undefined means
+      // nothing has been heard since boot, which is the opposite of fresh.
+      // The offlineMs threshold still gives a quiet grace period at a cold
+      // start, and restored alerts are held up by `silent` below.
+      const fresh = seen !== undefined && silentFor < this.opts.bmsSilentMs;
       const silentAlreadyRaised = this.states.get(keyOf(pack, "bms:silent"))?.truth === true;
 
       let offline = false;
