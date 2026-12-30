@@ -1574,3 +1574,34 @@ Two guards keep this out, and both are needed:
 The `offlineMs` threshold still gives a quiet grace period at a genuine
 cold start, so a pack that simply has not reported yet is not announced
 offline the moment the server comes up.
+
+### Node does not know about mem_limit
+
+On 30 December ingest was being killed and restarted every 49 minutes.
+It was not a crash and not the host running out of memory:
+
+```
+oom-kill: constraint=CONSTRAINT_MEMCG ... task=MainThread
+Memory cgroup out of memory: Killed process  anon-rss: 145,784 kB
+07:34:30 -> 08:23:38 UTC, 49 min 8 s apart
+```
+
+`CONSTRAINT_MEMCG` is the container's own cgroup limit, 150 MiB. The host
+had 300 MB free throughout. `docker inspect` reported `exit=0` and
+`oom=false`, because the process takes SIGTERM and shuts down cleanly, so
+nothing in Docker's own output pointed at memory.
+
+V8 sizes its heap from the host's memory, not from the container's
+`mem_limit`. On this droplet that means Node believes it has most of
+961 MB to play with and feels no pressure to collect at 140 MB, while the
+cgroup kills it at 150 MiB. `NODE_OPTIONS=--max-old-space-size` on both
+Node services tells it the real ceiling.
+
+The visible symptom was alert spam: each restart cleared every pack's
+offline alert and re-raised it ten minutes later, which arrived as eight
+packs going offline and coming back twice an hour.
+
+All the `mem_limit` values total 930 MiB against 961 MiB of RAM, so
+raising a cap means taking it from another service. If ingest starts
+failing with heap exhaustion rather than being killed, that is a genuine
+leak and should be investigated rather than tuned around.
