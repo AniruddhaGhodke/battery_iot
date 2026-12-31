@@ -210,41 +210,13 @@ export default function Dashboard({ role = "admin" }: { role?: Role }) {
         </div>
       </header>
 
-      {/* Pack selector */}
-      {packs.length > 0 && (
-        <nav className="mt-4 flex flex-wrap gap-2">
-          {packs.map((p) => (
-            <button
-              key={p.packId}
-              onClick={() => setSelected(p.packId)}
-              className={`rounded-lg border px-3 py-2 text-left text-sm transition ${
-                p.packId === selected
-                  ? "border-brand bg-brand-wash text-brand-dark"
-                  : "border-line bg-white text-ink-2 hover:border-brand-light"
-              }`}
-            >
-              <div className="flex items-center gap-2 font-medium">
-                <span className={`h-2 w-2 rounded-full ${p.online ? "bg-brand-mid" : "bg-ink-3"}`} />
-                {p.label || p.packId}
-              </div>
-              <div className="text-xs text-ink-3">
-                {p.seriesCount ? `${p.seriesCount}S · ` : ""}
-                {fmt(p.voltage, 1, "V")} · {p.online ? ago(p.lastSeen, now) : `offline, ${ago(p.lastSeen, now)}`}
-                {!customer && p.activeAlarms.length > 0 && (
-                  <span className="ml-1 font-semibold text-crit">· {p.activeAlarms.length} alarm</span>
-                )}
-              </div>
-            </button>
-          ))}
-        </nav>
-      )}
-
       {/*
-        Devices that are publishing but being discarded. Deliberately above
-        the pack list and outside the "is a pack selected" branch: a refused
-        device has no pack row, so it appears in no list, raises no alert and
-        triggers no offline banner. If it is not shown here it is shown
-        nowhere, and the one time that happened it cost most of a day.
+        Devices that are publishing but being discarded. Deliberately full
+        width above both columns, and outside the "is a pack selected"
+        branch: a refused device has no pack row, so it appears in no list,
+        raises no alert and triggers no offline banner. If it is not shown
+        here it is shown nowhere, and the one time that happened it cost
+        most of a day.
       */}
       {!customer && (status?.ingest?.packs.unknown.length ?? 0) > 0 && (
         <div className="mt-4">
@@ -263,212 +235,260 @@ export default function Dashboard({ role = "admin" }: { role?: Role }) {
         </div>
       )}
 
-      {!r ? (
-        customer ? (
-          <CustomerEmptyState apiDown={apiDown} />
-        ) : (
-          <EmptyState status={status} apiDown={apiDown} />
-        )
-      ) : (
-        <main className="mt-5 space-y-5">
-          {/* Banners */}
-          {!detail!.online && (
-            <Banner tone="warn">
-              No data from <b>{r.packId}</b> for {ago(detail!.lastSeen, now).replace(" ago", "")}. Showing the last reading received.
-            </Banner>
-          )}
-          {!customer && r.activeAlarms.length > 0 && (
-            <Banner tone="crit">
-              BMS alarm: {r.activeAlarms.map((a) => ALARM_LABEL[a] ?? a).join(", ")}
-            </Banner>
-          )}
-          {!customer && r.silentCells.length > 0 && (
-            <Banner tone="crit">
-              Cell{r.silentCells.length > 1 ? "s" : ""} {r.silentCells.join(", ")} reading 0 V inside the string — likely a sense-lead fault.
-            </Banner>
-          )}
-
-          {/* Key figures */}
-          {/* Six tiles rather than seven without the spread, so the row
-              still divides evenly instead of leaving a gap. */}
-          <section
-            className={`grid grid-cols-2 gap-3 md:grid-cols-3 ${customer ? "lg:grid-cols-6" : "lg:grid-cols-7"}`}
+      {/*
+        Pack list beside the readings rather than above them. With eight
+        packs the old wrapped row pushed the first measurement most of a
+        screen down, and that gets worse with every pack added.
+        `items-start` so the column does not stretch to the height of the
+        detail page, and `min-w-0` on the content side because a flex child
+        defaults to min-width:auto - without it the cell-voltage grid and
+        the history table widen the column instead of scrolling, and the
+        layout breaks rather than overflowing visibly.
+      */}
+      <div className="mt-4 flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-6">
+        {packs.length > 0 && (
+          <nav
+            aria-label="Packs"
+            className="flex flex-wrap gap-2 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:w-64 lg:shrink-0 lg:flex-col lg:flex-nowrap lg:overflow-y-auto"
           >
-            <StatCard label="Pack voltage" value={fmt(r.voltage, 1, "V")} sub={r.seriesCount ? `${r.seriesCount} cells in series` : undefined} />
-            <StatCard
-              label="Current"
-              value={fmt(r.current, 1, "A")}
-              // Ordered the way the number line runs: discharge is
-              // negative, charge is positive, idle sits between them.
-              stages={{
-                labels: ["discharging", "idle", "charging"],
-                active: currentStage(r.current),
-              }}
-            />
-            {/* Deliberately next to Current: 0.0 A means something quite
-                different depending on whether the relays are open, and
-                side by side the two tiles answer that at a glance. */}
-            {(() => {
-              const rl = relayView(r.bmsSetpoints?.mos_status, r.channelClosed);
-              return <StatCard label="Relays" value={rl.value} sub={rl.sub} tone={rl.tone} />;
-            })()}
-            <StatCard label="Power" value={fmt(r.power, 0, "W")} sub="V × I" />
-            <StatCard label="State of charge" value={fmt(r.soc, 1, "%")} sub={r.remainingAh === null ? undefined : `${fmt(r.remainingAh, 1, "Ah")} remaining`} />
-            {!customer && (
-              <StatCard
-                label="Cell spread"
-                value={r.spreadMv === null ? "—" : `${r.spreadMv} mV`}
-                sub={r.cellMin === null ? undefined : `${fmt(r.cellMin, 3)} – ${fmt(r.cellMax, 3)} V`}
-                tone={r.spreadMv !== null && r.spreadMv > 50 ? "crit" : r.spreadMv !== null && r.spreadMv > 20 ? "warn" : "normal"}
-              />
-            )}
-            <StatCard
-              label="Temperature"
-              value={r.moduleTemps.length ? `${Math.max(...r.moduleTemps.map((m) => m.value)).toFixed(1)} °C` : "—"}
-              sub={r.moduleTemps.length ? r.moduleTemps.map((m) => `T${m.index} ${m.value.toFixed(1)}`).join(" · ") : "no sensors reporting"}
-              tone={r.moduleTemps.some((m) => m.value > 50) ? "crit" : r.moduleTemps.some((m) => m.value > 40) ? "warn" : "normal"}
-            />
-          </section>
-
-          {/* Cells */}
-          {!customer && (
-          <section className="rounded-xl border border-line bg-white p-5 shadow-sm">
-            <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="font-semibold text-ink">Cell voltages</h2>
-              <span className="text-xs text-ink-3">
-                average {fmt(r.cellAvg, 3, "V")}
-                {r.sumMismatchV !== null && (
-                  <> · cells sum to pack voltage within {Math.abs(r.sumMismatchV).toFixed(3)} V
-                    {Math.abs(r.sumMismatchV) > 0.5 && <b className="text-crit"> — check scaling</b>}
-                  </>
-                )}
-              </span>
-            </div>
-            <CellBars cells={r.cells} silent={r.silentCells} setpoints={r.bmsSetpoints} />
-          </section>
-          )}
-
-          {/* Trends */}
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap gap-1">
-                {RANGES.map((x) => (
-                  <button
-                    key={x.key}
-                    onClick={() => chooseRange(x.key)}
-                    className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
-                      range === x.key
-                        ? "border-brand bg-brand-wash text-brand-dark"
-                        : "border-line bg-white text-ink-2 hover:border-brand-light"
-                    }`}
-                  >
-                    {x.label}
-                  </button>
-                ))}
-              </div>
-              <span className="text-xs text-ink-3">{describeSource(history)}</span>
-            </div>
-            {range === "custom" && (
-              <form
-                className="flex flex-wrap items-center gap-2 text-xs text-ink-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const from = new Date(customDraft[0]).getTime();
-                  const to = new Date(customDraft[1]).getTime();
-                  if (Number.isFinite(from) && Number.isFinite(to) && from < to) setCustom([from, to]);
-                }}
+            {packs.map((p) => (
+              <button
+                key={p.packId}
+                onClick={() => setSelected(p.packId)}
+                aria-current={p.packId === selected ? "true" : undefined}
+                className={`rounded-lg border px-3 py-2 text-left text-sm transition lg:w-full ${
+                  p.packId === selected
+                    ? "border-brand bg-brand-wash text-brand-dark"
+                    : "border-line bg-white text-ink-2 hover:border-brand-light"
+                }`}
               >
-                <label>
-                  From{" "}
-                  <input
-                    type="datetime-local"
-                    value={customDraft[0]}
-                    onChange={(e) => setCustomDraft([e.target.value, customDraft[1]])}
-                    className="rounded-md border border-line bg-white px-2 py-1"
+                <div className="flex items-center gap-2 font-medium">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${p.online ? "bg-brand-mid" : "bg-ink-3"}`}
                   />
-                </label>
-                <label>
-                  to{" "}
-                  <input
-                    type="datetime-local"
-                    value={customDraft[1]}
-                    onChange={(e) => setCustomDraft([customDraft[0], e.target.value])}
-                    className="rounded-md border border-line bg-white px-2 py-1"
-                  />
-                </label>
-                <button type="submit" className="rounded-md border border-brand bg-brand-wash px-3 py-1 font-medium text-brand-dark">
-                  Show
-                </button>
-              </form>
+                  <span className="truncate">{p.label || p.packId}</span>
+                </div>
+                <div className="text-xs text-ink-3">
+                  {p.seriesCount ? `${p.seriesCount}S · ` : ""}
+                  {fmt(p.voltage, 1, "V")} · {p.online ? ago(p.lastSeen, now) : `offline, ${ago(p.lastSeen, now)}`}
+                  {!customer && p.activeAlarms.length > 0 && (
+                    <span className="ml-1 font-semibold text-crit">· {p.activeAlarms.length} alarm</span>
+                  )}
+                </div>
+              </button>
+            ))}
+          </nav>
+        )}
+
+        <div className="min-w-0 flex-1">
+        {!r ? (
+          customer ? (
+            <CustomerEmptyState apiDown={apiDown} />
+          ) : (
+            <EmptyState status={status} apiDown={apiDown} />
+          )
+        ) : (
+          <main className="space-y-5">
+            {/* Banners */}
+            {!detail!.online && (
+              <Banner tone="warn">
+                No data from <b>{r.packId}</b> for {ago(detail!.lastSeen, now).replace(" ago", "")}. Showing the last reading received.
+              </Banner>
             )}
-            <div className={`grid gap-3 md:grid-cols-2 ${customer ? "lg:grid-cols-3" : "lg:grid-cols-4"}`}>
-              <Sparkline
-                label="Pack voltage"
-                unit="V"
-                domain={domain}
-                gapMs={gapMs}
-                points={series.map((p) => ({ t: p.t, v: p.voltage, lo: p.voltageMin, hi: p.voltageMax }))}
-              />
-              <Sparkline
+            {!customer && r.activeAlarms.length > 0 && (
+              <Banner tone="crit">
+                BMS alarm: {r.activeAlarms.map((a) => ALARM_LABEL[a] ?? a).join(", ")}
+              </Banner>
+            )}
+            {!customer && r.silentCells.length > 0 && (
+              <Banner tone="crit">
+                Cell{r.silentCells.length > 1 ? "s" : ""} {r.silentCells.join(", ")} reading 0 V inside the string — likely a sense-lead fault.
+              </Banner>
+            )}
+
+            {/* Key figures */}
+            {/* Six tiles rather than seven without the spread, so the row
+                still divides evenly instead of leaving a gap. */}
+            <section
+              className={`grid grid-cols-2 gap-3 md:grid-cols-3 ${customer ? "lg:grid-cols-6" : "lg:grid-cols-7"}`}
+            >
+              <StatCard label="Pack voltage" value={fmt(r.voltage, 1, "V")} sub={r.seriesCount ? `${r.seriesCount} cells in series` : undefined} />
+              <StatCard
                 label="Current"
-                unit="A"
-                domain={domain}
-                gapMs={gapMs}
-                points={series.map((p) => ({ t: p.t, v: p.current, lo: p.currentMin, hi: p.currentMax }))}
+                value={fmt(r.current, 1, "A")}
+                // Ordered the way the number line runs: discharge is
+                // negative, charge is positive, idle sits between them.
+                stages={{
+                  labels: ["discharging", "idle", "charging"],
+                  active: currentStage(r.current),
+                }}
               />
-              <Sparkline label="State of charge" unit="%" domain={domain} gapMs={gapMs} points={series.map((p) => ({ t: p.t, v: p.soc }))} />
+              {/* Deliberately next to Current: 0.0 A means something quite
+                  different depending on whether the relays are open, and
+                  side by side the two tiles answer that at a glance. */}
+              {(() => {
+                const rl = relayView(r.bmsSetpoints?.mos_status, r.channelClosed);
+                return <StatCard label="Relays" value={rl.value} sub={rl.sub} tone={rl.tone} />;
+              })()}
+              <StatCard label="Power" value={fmt(r.power, 0, "W")} sub="V × I" />
+              <StatCard label="State of charge" value={fmt(r.soc, 1, "%")} sub={r.remainingAh === null ? undefined : `${fmt(r.remainingAh, 1, "Ah")} remaining`} />
               {!customer && (
-                <Sparkline
+                <StatCard
                   label="Cell spread"
-                  unit="mV"
-                  dp={0}
-                  domain={domain}
-                  gapMs={gapMs}
-                  points={series.map((p) => ({ t: p.t, v: p.spreadMv, hi: p.spreadMax }))}
+                  value={r.spreadMv === null ? "—" : `${r.spreadMv} mV`}
+                  sub={r.cellMin === null ? undefined : `${fmt(r.cellMin, 3)} – ${fmt(r.cellMax, 3)} V`}
+                  tone={r.spreadMv !== null && r.spreadMv > 50 ? "crit" : r.spreadMv !== null && r.spreadMv > 20 ? "warn" : "normal"}
                 />
               )}
-            </div>
-          </section>
+              <StatCard
+                label="Temperature"
+                value={r.moduleTemps.length ? `${Math.max(...r.moduleTemps.map((m) => m.value)).toFixed(1)} °C` : "—"}
+                sub={r.moduleTemps.length ? r.moduleTemps.map((m) => `T${m.index} ${m.value.toFixed(1)}`).join(" · ") : "no sensors reporting"}
+                tone={r.moduleTemps.some((m) => m.value > 50) ? "crit" : r.moduleTemps.some((m) => m.value > 40) ? "warn" : "normal"}
+              />
+            </section>
 
-          {/* Device info. Hidden on a customer login: the alarm words are
-              not theirs to read, and the device panel is the gateway's
-              identity and network rather than anything about the battery.
-              When the pack was last heard from still shows in the pack
-              button above and in the stale-data banner. */}
-          {!customer && (
-          <section className="grid gap-3 md:grid-cols-2">
-            <div className="rounded-xl border border-line bg-white p-5 text-sm shadow-sm">
-              <h2 className="mb-3 font-semibold">BMS alarms</h2>
-              <ul className="space-y-1.5">
-                {Object.entries(r.alarms).map(([k, on]) => (
-                  <li key={k} className="flex justify-between">
-                    <span className="text-ink-2">{ALARM_LABEL[k] ?? k}</span>
-                    <span className={on ? "font-semibold text-crit" : "text-brand"}>{on ? "ACTIVE" : "OK"}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div className="rounded-xl border border-line bg-white p-5 text-sm shadow-sm">
-              <h2 className="mb-3 font-semibold">Device</h2>
-              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
-                <dt className="text-ink-3">Device ID</dt><dd className="font-mono">{r.packId}</dd>
-                {detail!.site && (<><dt className="text-ink-3">Site</dt><dd>{detail!.site}</dd></>)}
-                <dt className="text-ink-3">Status</dt><dd>{r.status}</dd>
-                <dt className="text-ink-3">Topic</dt><dd className="break-all font-mono text-xs">{r.topic}</dd>
-                <dt className="text-ink-3">Last message</dt><dd>{new Date(detail!.lastSeen).toLocaleString()} ({ago(detail!.lastSeen, now)})</dd>
-                <dt className="text-ink-3">Messages</dt><dd>{detail!.messages.toLocaleString()} since {new Date(detail!.firstSeen).toLocaleString()}</dd>
-                <dt className="text-ink-3">Device clock</dt>
-                <dd className={r.clockSkewS !== null && Math.abs(r.clockSkewS) > 300 ? "font-semibold text-warn" : ""}>
-                  {skew(r.clockSkewS)}
-                  {r.clockSkewS !== null && Math.abs(r.clockSkewS) > 300 && " — enable NTP on the ESP32"}
-                </dd>
-                <dt className="text-ink-3">Host temp</dt><dd>{r.hostTemp === null ? "not fitted" : `${r.hostTemp.toFixed(1)} °C`}</dd>
-              </dl>
-            </div>
-          </section>
-          )}
-        </main>
-      )}
+            {/* Cells */}
+            {!customer && (
+            <section className="rounded-xl border border-line bg-white p-5 shadow-sm">
+              <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="font-semibold text-ink">Cell voltages</h2>
+                <span className="text-xs text-ink-3">
+                  average {fmt(r.cellAvg, 3, "V")}
+                  {r.sumMismatchV !== null && (
+                    <> · cells sum to pack voltage within {Math.abs(r.sumMismatchV).toFixed(3)} V
+                      {Math.abs(r.sumMismatchV) > 0.5 && <b className="text-crit"> — check scaling</b>}
+                    </>
+                  )}
+                </span>
+              </div>
+              <CellBars cells={r.cells} silent={r.silentCells} setpoints={r.bmsSetpoints} />
+            </section>
+            )}
+
+            {/* Trends */}
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1">
+                  {RANGES.map((x) => (
+                    <button
+                      key={x.key}
+                      onClick={() => chooseRange(x.key)}
+                      className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                        range === x.key
+                          ? "border-brand bg-brand-wash text-brand-dark"
+                          : "border-line bg-white text-ink-2 hover:border-brand-light"
+                      }`}
+                    >
+                      {x.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-xs text-ink-3">{describeSource(history)}</span>
+              </div>
+              {range === "custom" && (
+                <form
+                  className="flex flex-wrap items-center gap-2 text-xs text-ink-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const from = new Date(customDraft[0]).getTime();
+                    const to = new Date(customDraft[1]).getTime();
+                    if (Number.isFinite(from) && Number.isFinite(to) && from < to) setCustom([from, to]);
+                  }}
+                >
+                  <label>
+                    From{" "}
+                    <input
+                      type="datetime-local"
+                      value={customDraft[0]}
+                      onChange={(e) => setCustomDraft([e.target.value, customDraft[1]])}
+                      className="rounded-md border border-line bg-white px-2 py-1"
+                    />
+                  </label>
+                  <label>
+                    to{" "}
+                    <input
+                      type="datetime-local"
+                      value={customDraft[1]}
+                      onChange={(e) => setCustomDraft([customDraft[0], e.target.value])}
+                      className="rounded-md border border-line bg-white px-2 py-1"
+                    />
+                  </label>
+                  <button type="submit" className="rounded-md border border-brand bg-brand-wash px-3 py-1 font-medium text-brand-dark">
+                    Show
+                  </button>
+                </form>
+              )}
+              <div className={`grid gap-3 md:grid-cols-2 ${customer ? "lg:grid-cols-3" : "lg:grid-cols-4"}`}>
+                <Sparkline
+                  label="Pack voltage"
+                  unit="V"
+                  domain={domain}
+                  gapMs={gapMs}
+                  points={series.map((p) => ({ t: p.t, v: p.voltage, lo: p.voltageMin, hi: p.voltageMax }))}
+                />
+                <Sparkline
+                  label="Current"
+                  unit="A"
+                  domain={domain}
+                  gapMs={gapMs}
+                  points={series.map((p) => ({ t: p.t, v: p.current, lo: p.currentMin, hi: p.currentMax }))}
+                />
+                <Sparkline label="State of charge" unit="%" domain={domain} gapMs={gapMs} points={series.map((p) => ({ t: p.t, v: p.soc }))} />
+                {!customer && (
+                  <Sparkline
+                    label="Cell spread"
+                    unit="mV"
+                    dp={0}
+                    domain={domain}
+                    gapMs={gapMs}
+                    points={series.map((p) => ({ t: p.t, v: p.spreadMv, hi: p.spreadMax }))}
+                  />
+                )}
+              </div>
+            </section>
+
+            {/* Device info. Hidden on a customer login: the alarm words are
+                not theirs to read, and the device panel is the gateway's
+                identity and network rather than anything about the battery.
+                When the pack was last heard from still shows in the pack
+                button above and in the stale-data banner. */}
+            {!customer && (
+            <section className="grid gap-3 md:grid-cols-2">
+              <div className="rounded-xl border border-line bg-white p-5 text-sm shadow-sm">
+                <h2 className="mb-3 font-semibold">BMS alarms</h2>
+                <ul className="space-y-1.5">
+                  {Object.entries(r.alarms).map(([k, on]) => (
+                    <li key={k} className="flex justify-between">
+                      <span className="text-ink-2">{ALARM_LABEL[k] ?? k}</span>
+                      <span className={on ? "font-semibold text-crit" : "text-brand"}>{on ? "ACTIVE" : "OK"}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="rounded-xl border border-line bg-white p-5 text-sm shadow-sm">
+                <h2 className="mb-3 font-semibold">Device</h2>
+                <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
+                  <dt className="text-ink-3">Device ID</dt><dd className="font-mono">{r.packId}</dd>
+                  {detail!.site && (<><dt className="text-ink-3">Site</dt><dd>{detail!.site}</dd></>)}
+                  <dt className="text-ink-3">Status</dt><dd>{r.status}</dd>
+                  <dt className="text-ink-3">Topic</dt><dd className="break-all font-mono text-xs">{r.topic}</dd>
+                  <dt className="text-ink-3">Last message</dt><dd>{new Date(detail!.lastSeen).toLocaleString()} ({ago(detail!.lastSeen, now)})</dd>
+                  <dt className="text-ink-3">Messages</dt><dd>{detail!.messages.toLocaleString()} since {new Date(detail!.firstSeen).toLocaleString()}</dd>
+                  <dt className="text-ink-3">Device clock</dt>
+                  <dd className={r.clockSkewS !== null && Math.abs(r.clockSkewS) > 300 ? "font-semibold text-warn" : ""}>
+                    {skew(r.clockSkewS)}
+                    {r.clockSkewS !== null && Math.abs(r.clockSkewS) > 300 && " — enable NTP on the ESP32"}
+                  </dd>
+                  <dt className="text-ink-3">Host temp</dt><dd>{r.hostTemp === null ? "not fitted" : `${r.hostTemp.toFixed(1)} °C`}</dd>
+                </dl>
+              </div>
+            </section>
+            )}
+          </main>
+        )}
+        </div>
+      </div>
 
       <footer className="mt-8 flex flex-wrap justify-between gap-2 border-t border-line pt-3 text-xs text-ink-3">
         <span>Exergi Murphy Power Solutions</span>
